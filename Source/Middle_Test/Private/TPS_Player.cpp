@@ -3,84 +3,130 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "PlayerAnim.h"
+#include "PlayerCombatComp.h"
 #include "PlayerMovementComp.h"
+#include "PlayerStatComp.h"
+#include "TPSAOSGameMode.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/LocalPlayer.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
-#include "Kismet/GameplayStatics.h"
+#include "InputCoreTypes.h"
+#include "Net/UnrealNetwork.h"
 
 ATPS_Player::ATPS_Player()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	AutoPossessPlayer = EAutoReceiveInput::Player0;
+	bReplicates = true;
+	SetReplicateMovement(true);
 	JumpMaxCount = 2;
-	
-	ConstructorHelpers::FObjectFinder<USkeletalMesh> tempSkMesh (
+
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationYaw = true;
+	bUseControllerRotationRoll = false;
+
+	ConstructorHelpers::FObjectFinder<USkeletalMesh> tempSkMesh(
 		TEXT("/Script/Engine.SkeletalMesh'/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple'"));
 	if (tempSkMesh.Succeeded())
 	{
 		GetMesh()->SetSkeletalMesh(tempSkMesh.Object);
-		GetMesh()->SetRelativeLocation(FVector(0.000000,0.000000,-90.000000));
-		GetMesh()->SetRelativeRotation(FRotator(0.000000,-90.000000,0.000000));
+		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
+		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
 	}
-	
+
 	springArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("SpringArm"));
-	if (springArm == nullptr)
-		return;
-	springArm->SetupAttachment(RootComponent);
-	springArm->SetRelativeLocation(FVector(0.000000,80.000000,80.000000));
-	springArm->SetRelativeRotation(FRotator(0.000000,0.000000,0.000000));
-	
-	camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
-	if (camera == nullptr)
-		return;
-	camera->SetupAttachment(springArm);
-	
-	sniperMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SniperMesh"));
-	sniperMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
-	
-	ConstructorHelpers::FObjectFinder<UStaticMesh> tempSniperMesh (
-		TEXT("/Script/Engine.StaticMesh'/Game/Asset/SniperGun/sniper11.sniper11'"));
-	if (tempSniperMesh.Succeeded())
+	if (springArm != nullptr)
 	{
-		sniperMesh->SetStaticMesh(tempSniperMesh.Object);
-		sniperMesh->SetRelativeLocation(FVector::ZeroVector);
-		sniperMesh->SetRelativeRotation(FRotator(0.0f,0.0f,0.0f));
-		sniperMesh->SetRelativeScale3D(FVector(0.1,0.1,0.1));
+		springArm->SetupAttachment(RootComponent);
+		springArm->SetRelativeLocation(FVector(0.0, 80.0, 80.0));
+		springArm->SetRelativeRotation(FRotator::ZeroRotator);
+		springArm->bUsePawnControlRotation = true;
+		springArm->bDoCollisionTest = true;
 	}
-	
+
+	camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+	if (camera != nullptr && springArm != nullptr)
+	{
+		camera->SetupAttachment(springArm);
+		camera->bUsePawnControlRotation = false;
+	}
+
+	sniperMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SniperMesh"));
+	if (sniperMesh != nullptr)
+	{
+		sniperMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
+		sniperMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+		ConstructorHelpers::FObjectFinder<UStaticMesh> tempSniperMesh(
+			TEXT("/Script/Engine.StaticMesh'/Game/Asset/SniperGun/sniper11.sniper11'"));
+		if (tempSniperMesh.Succeeded())
+		{
+			sniperMesh->SetStaticMesh(tempSniperMesh.Object);
+			sniperMesh->SetRelativeLocation(FVector::ZeroVector);
+			sniperMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			sniperMesh->SetRelativeScale3D(FVector(0.1, 0.1, 0.1));
+		}
+	}
+
+	playerStatComponent = CreateDefaultSubobject<UPlayerStatComp>(TEXT("PlayerStatComponent"));
 	playerMovementComponent = CreateDefaultSubobject<UPlayerMovementComp>(TEXT("PlayerMovementComponent"));
+	playerCombatComponent = CreateDefaultSubobject<UPlayerCombatComp>(TEXT("PlayerCombatComponent"));
+}
+
+void ATPS_Player::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ATPS_Player, Team);
 }
 
 void ATPS_Player::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+	if (playerCombatComponent != nullptr)
 	{
-		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PlayerController->GetLocalPlayer()))
+		playerCombatComponent->InitCombatReferences(camera, sniperMesh);
+		if (playerCombatComponent->ImpactEffect == nullptr && explosionEffect != nullptr)
 		{
-			if (defaultMappingContext != nullptr)
+			playerCombatComponent->ImpactEffect = explosionEffect;
+		}
+		playerCombatComponent->OnWeaponSwitched.AddDynamic(this, &ATPS_Player::HandleWeaponSwitched);
+	}
+
+	if (playerStatComponent != nullptr && HasAuthority())
+	{
+		playerStatComponent->OnDied.AddDynamic(this, &ATPS_Player::HandlePlayerDied);
+	}
+
+	if (IsLocallyControlled())
+	{
+		if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+		{
+			if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PlayerController->GetLocalPlayer()))
 			{
-				Subsystem->AddMappingContext(defaultMappingContext, 0);
+				if (defaultMappingContext != nullptr)
+				{
+					Subsystem->AddMappingContext(defaultMappingContext, 0);
+				}
 			}
 		}
-	}
 
-	if (crosshairUIWidget != nullptr)
-	{
-		crosshairUI = CreateWidget<UUserWidget>(GetWorld(), crosshairUIWidget);
-		if (crosshairUI != nullptr)
+		if (crosshairUIWidget != nullptr)
 		{
-			crosshairUI->AddToViewport();
+			crosshairUI = CreateWidget<UUserWidget>(GetWorld(), crosshairUIWidget);
+			if (crosshairUI != nullptr)
+			{
+				crosshairUI->AddToViewport();
+			}
 		}
-	}
 
-	if (sniperUIWidget != nullptr)
-	{
-		sniperUI = CreateWidget<UUserWidget>(GetWorld(), sniperUIWidget);
+		if (sniperUIWidget != nullptr)
+		{
+			sniperUI = CreateWidget<UUserWidget>(GetWorld(), sniperUIWidget);
+		}
 	}
 }
 
@@ -91,9 +137,8 @@ void ATPS_Player::Tick(float DeltaTime)
 	if (camera != nullptr && timeAcc < timer)
 	{
 		timeAcc += DeltaTime;
-		float t = FMath::Clamp(timeAcc / timer, 0.f, 1.f);
-		
-		float currentFov = FMath::Lerp(startFov, targetFov, t);
+		const float t = FMath::Clamp(timeAcc / timer, 0.f, 1.f);
+		const float currentFov = FMath::Lerp(startFov, targetFov, t);
 		camera->SetFieldOfView(currentFov);
 	}
 }
@@ -148,77 +193,167 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	if (EnhancedInputComponent != nullptr && shootAction != nullptr)
 	{
 		EnhancedInputComponent->BindAction(shootAction, ETriggerEvent::Started, this, &ATPS_Player::Shooting);
+		EnhancedInputComponent->BindAction(shootAction, ETriggerEvent::Completed, this, &ATPS_Player::StopShooting);
 	}
 	else
 	{
 		PlayerInputComponent->BindAction(TEXT("Shooting"), IE_Pressed, this, &ATPS_Player::Shooting);
+		PlayerInputComponent->BindAction(TEXT("Shooting"), IE_Released, this, &ATPS_Player::StopShooting);
+	}
+
+	if (EnhancedInputComponent != nullptr && sprintAction != nullptr)
+	{
+		EnhancedInputComponent->BindAction(sprintAction, ETriggerEvent::Started, this, &ATPS_Player::StartSprinting);
+		EnhancedInputComponent->BindAction(sprintAction, ETriggerEvent::Completed, this, &ATPS_Player::StopSprinting);
+	}
+	else
+	{
+		PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Pressed, this, &ATPS_Player::StartSprinting);
+		PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Released, this, &ATPS_Player::StopSprinting);
+	}
+
+	if (EnhancedInputComponent != nullptr && slideAction != nullptr)
+	{
+		EnhancedInputComponent->BindAction(slideAction, ETriggerEvent::Started, this, &ATPS_Player::StartSlide);
+		EnhancedInputComponent->BindAction(slideAction, ETriggerEvent::Completed, this, &ATPS_Player::StopSlide);
+	}
+	else
+	{
+		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Pressed, this, &ATPS_Player::StartSlide);
+		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Released, this, &ATPS_Player::StopSlide);
+	}
+
+	if (EnhancedInputComponent != nullptr && dashAction != nullptr)
+	{
+		EnhancedInputComponent->BindAction(dashAction, ETriggerEvent::Started, this, &ATPS_Player::TriggerDash);
+	}
+	else
+	{
+		PlayerInputComponent->BindKey(EKeys::LeftAlt, IE_Pressed, this, &ATPS_Player::TriggerDash);
+	}
+
+	if (EnhancedInputComponent != nullptr && reloadAction != nullptr)
+	{
+		EnhancedInputComponent->BindAction(reloadAction, ETriggerEvent::Started, this, &ATPS_Player::TriggerReload);
+	}
+	else
+	{
+		PlayerInputComponent->BindKey(EKeys::R, IE_Pressed, this, &ATPS_Player::TriggerReload);
+	}
+
+	// Weapon slots: 1 / 2 (Firearms) + 3 (Melee)
+	PlayerInputComponent->BindKey(EKeys::One, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot1);
+	PlayerInputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot2);
+	PlayerInputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot3);
+}
+
+float ATPS_Player::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
+                              AController* EventInstigator, AActor* DamageCauser)
+{
+	if (!HasAuthority() || playerStatComponent == nullptr)
+	{
+		return 0.f;
+	}
+	return playerStatComponent->ApplyDamage(DamageAmount, EventInstigator, DamageCauser);
+}
+
+bool ATPS_Player::IsAlive_Implementation() const
+{
+	return (playerStatComponent != nullptr) ? !playerStatComponent->IsDead() : true;
+}
+
+void ATPS_Player::SetTeam(ETeamType NewTeam)
+{
+	if (HasAuthority())
+	{
+		Team = NewTeam;
 	}
 }
 
-void ATPS_Player::Move(const FInputActionValue& Value)
+void ATPS_Player::HandlePlayerDied(AActor* Victim, AController* KillerController)
 {
-	const FVector2D MovementVector = Value.Get<FVector2D>();
-	MoveForward(MovementVector.Y);
-	MoveRight(MovementVector.X);
-}
-
-void ATPS_Player::Look(const FInputActionValue& Value)
-{
-	const FVector2D LookAxisVector = Value.Get<FVector2D>();
-	TurnAtRate(LookAxisVector.X);
-	LookUpAtRate(LookAxisVector.Y);
-}
-
-void ATPS_Player::MoveForward(float AxisValue)
-{
-	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
-	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
-	AddMovementInput(direction, AxisValue);
-}
-
-void ATPS_Player::MoveRight(float AxisValue)
-{
-	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
-	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-	AddMovementInput(direction, AxisValue);
-}
-
-void ATPS_Player::TurnAtRate(float AxisValue)
-{
-	AddControllerYawInput(AxisValue);
-}
-
-void ATPS_Player::LookUpAtRate(float AxisValue)
-{
-	AddControllerPitchInput(AxisValue);
-}
-
-void ATPS_Player::Jump()
-{
-	Super::Jump();
-}
-
-void ATPS_Player::StartAimming()
-{
-	SetAimming(true);
-}
-
-void ATPS_Player::StopAimming()
-{
-	SetAimming(false);
-}
-
-void ATPS_Player::SetAimming(bool bNewAimming)
-{
-	if (isAimming == bNewAimming)
+	if (!HasAuthority())
 	{
 		return;
 	}
 
-	isAimming = bNewAimming;
-	targetFov = isAimming ? 45.f : 90.f;
+	StopShooting();
+	SetAimming(false);
+	Multicast_SetDeadVisuals(true);
 
+	if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+	{
+		GM->NotifyPlayerDied(this, KillerController);
+	}
+}
+
+void ATPS_Player::RespawnAt(const FTransform& SpawnTransform)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	SetActorTransform(SpawnTransform, false, nullptr, ETeleportType::TeleportPhysics);
+
+	if (playerStatComponent != nullptr)
+	{
+		playerStatComponent->ResetForRespawn();
+	}
+	if (playerCombatComponent != nullptr)
+	{
+		playerCombatComponent->RefillAllAmmo();
+	}
+
+	Multicast_SetDeadVisuals(false);
+}
+
+void ATPS_Player::Multicast_SetDeadVisuals_Implementation(bool bDead)
+{
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionEnabled(bDead ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
+	}
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		if (bDead)
+		{
+			MoveComp->DisableMovement();
+		}
+		else
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+	}
+	if (GetMesh() != nullptr)
+	{
+		GetMesh()->SetVisibility(!bDead, true);
+	}
+}
+
+void ATPS_Player::HandleWeaponSwitched(int32 SlotIndex, const FWeaponData& WeaponData)
+{
 	if (isAimming)
+	{
+		targetFov = WeaponData.AimFOV;
+		if (camera != nullptr)
+		{
+			startFov = camera->FieldOfView;
+		}
+		timeAcc = 0.f;
+		UpdateAimWidgets();
+	}
+}
+
+void ATPS_Player::UpdateAimWidgets()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	const bool bShowScope = isAimming && (playerCombatComponent != nullptr) && playerCombatComponent->UsesSniperScope();
+	if (bShowScope)
 	{
 		if (sniperUI != nullptr && !sniperUI->IsInViewport())
 		{
@@ -240,6 +375,101 @@ void ATPS_Player::SetAimming(bool bNewAimming)
 			sniperUI->RemoveFromParent();
 		}
 	}
+}
+
+void ATPS_Player::Move(const FInputActionValue& Value)
+{
+	const FVector2D MovementVector = Value.Get<FVector2D>();
+	CachedMoveInput = MovementVector;
+	MoveForward(MovementVector.Y);
+	MoveRight(MovementVector.X);
+}
+
+void ATPS_Player::Look(const FInputActionValue& Value)
+{
+	const FVector2D LookAxisVector = Value.Get<FVector2D>();
+	TurnAtRate(LookAxisVector.X);
+	LookUpAtRate(LookAxisVector.Y);
+}
+
+void ATPS_Player::MoveForward(float AxisValue)
+{
+	CachedMoveInput.Y = AxisValue;
+	if (!IsAlive_Implementation())
+	{
+		return;
+	}
+	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
+	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	AddMovementInput(direction, AxisValue);
+}
+
+void ATPS_Player::MoveRight(float AxisValue)
+{
+	CachedMoveInput.X = AxisValue;
+	if (!IsAlive_Implementation())
+	{
+		return;
+	}
+	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
+	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+	AddMovementInput(direction, AxisValue);
+}
+
+void ATPS_Player::TurnAtRate(float AxisValue)
+{
+	AddControllerYawInput(AxisValue);
+}
+
+void ATPS_Player::LookUpAtRate(float AxisValue)
+{
+	AddControllerPitchInput(AxisValue);
+}
+
+void ATPS_Player::Jump()
+{
+	if (!IsAlive_Implementation())
+	{
+		return;
+	}
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->NotifyJumpPressed();
+	}
+	Super::Jump();
+}
+
+void ATPS_Player::StartAimming()
+{
+	if (!IsAlive_Implementation())
+	{
+		return;
+	}
+	SetAimming(true);
+}
+
+void ATPS_Player::StopAimming()
+{
+	SetAimming(false);
+}
+
+void ATPS_Player::SetAimming(bool bNewAimming)
+{
+	if (isAimming == bNewAimming)
+	{
+		return;
+	}
+
+	isAimming = bNewAimming;
+	const float AimFOV = (playerCombatComponent != nullptr) ? playerCombatComponent->GetCurrentAimFOV() : 45.f;
+	targetFov = isAimming ? AimFOV : 90.f;
+
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->SetAiming(isAimming);
+	}
+
+	UpdateAimWidgets();
 
 	if (camera != nullptr)
 	{
@@ -249,40 +479,97 @@ void ATPS_Player::SetAimming(bool bNewAimming)
 }
 
 void ATPS_Player::Shooting()
-{	
-	auto anim = Cast<UPlayerAnim>(GetMesh()->GetAnimInstance());
-	if (anim != nullptr)
-	{
-		anim->PlayFireAnimation();
-	}
-
-	if (camera == nullptr)
+{
+	if (!IsAlive_Implementation() || playerCombatComponent == nullptr)
 	{
 		return;
 	}
-	
-	FHitResult hitResult;
-	FVector startLocation = camera->GetComponentLocation();
-	FVector endLocation = startLocation + camera->GetForwardVector() * 50000.f;
-	FCollisionQueryParams collisionParams;
-	collisionParams.AddIgnoredActor(this);
-	
-	bool isHit = 
-		GetWorld()->LineTraceSingleByChannel(hitResult, startLocation, endLocation, ECC_Visibility, collisionParams);
-	if (isHit)
+	playerCombatComponent->StartFire();
+}
+
+void ATPS_Player::StopShooting()
+{
+	if (playerCombatComponent != nullptr)
 	{
-		if (UPrimitiveComponent* hitComp = hitResult.GetComponent())
-		{
-			if (hitComp->IsSimulatingPhysics())
-			{
-				hitComp->AddImpulseAtLocation(camera->GetForwardVector() * 500000.f, hitResult.Location);
-			}
-		}
-		
-		if (explosionEffect != nullptr)
-		{
-			UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), explosionEffect, hitResult.Location);
-		}
+		playerCombatComponent->StopFire();
 	}
 }
 
+void ATPS_Player::StartSprinting()
+{
+	if (playerMovementComponent != nullptr && IsAlive_Implementation())
+	{
+		playerMovementComponent->SetSprinting(true);
+	}
+}
+
+void ATPS_Player::StopSprinting()
+{
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->SetSprinting(false);
+	}
+}
+
+void ATPS_Player::StartSlide()
+{
+	if (playerMovementComponent != nullptr && IsAlive_Implementation())
+	{
+		playerMovementComponent->TryStartSlide();
+	}
+}
+
+void ATPS_Player::StopSlide()
+{
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->StopSlide();
+	}
+}
+
+void ATPS_Player::TriggerDash()
+{
+	if (playerMovementComponent == nullptr || !IsAlive_Implementation())
+	{
+		return;
+	}
+
+	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
+	const FVector Forward = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+	const FVector InputDir = (Forward * CachedMoveInput.Y) + (Right * CachedMoveInput.X);
+
+	playerMovementComponent->TryStartDash(InputDir);
+}
+
+void ATPS_Player::TriggerReload()
+{
+	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	{
+		playerCombatComponent->StartReload();
+	}
+}
+
+void ATPS_Player::SelectWeaponSlot1()
+{
+	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	{
+		playerCombatComponent->SwitchWeaponSlot(0);
+	}
+}
+
+void ATPS_Player::SelectWeaponSlot2()
+{
+	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	{
+		playerCombatComponent->SwitchWeaponSlot(1);
+	}
+}
+
+void ATPS_Player::SelectWeaponSlot3()
+{
+	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	{
+		playerCombatComponent->SwitchWeaponSlot(2);
+	}
+}

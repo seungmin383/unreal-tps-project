@@ -1,0 +1,243 @@
+#include "PlayerStatComp.h"
+
+#include "GameFramework/Controller.h"
+#include "Net/UnrealNetwork.h"
+
+UPlayerStatComp::UPlayerStatComp()
+{
+	PrimaryComponentTick.bCanEverTick = false;
+	SetIsReplicatedByDefault(true);
+}
+
+void UPlayerStatComp::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UPlayerStatComp, CurrentHP);
+	DOREPLIFETIME(UPlayerStatComp, MaxHP);
+	DOREPLIFETIME(UPlayerStatComp, bIsDead);
+	DOREPLIFETIME(UPlayerStatComp, Level);
+	DOREPLIFETIME(UPlayerStatComp, CurrentXP);
+	DOREPLIFETIME(UPlayerStatComp, PendingTraitPoints);
+	DOREPLIFETIME(UPlayerStatComp, FirepowerStacks);
+	DOREPLIFETIME(UPlayerStatComp, MobilityStacks);
+	DOREPLIFETIME(UPlayerStatComp, SurvivalStacks);
+}
+
+void UPlayerStatComp::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (GetOwner() != nullptr && GetOwner()->HasAuthority())
+	{
+		MaxHP = BaseMaxHP;
+		CurrentHP = MaxHP;
+		bIsDead = false;
+	}
+}
+
+float UPlayerStatComp::ApplyDamage(float DamageAmount, AController* EventInstigator, AActor* DamageCauser)
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return 0.f;
+	}
+	if (bIsDead || DamageAmount <= 0.f)
+	{
+		return 0.f;
+	}
+
+	if (EventInstigator != nullptr && GetWorld() != nullptr)
+	{
+		RecentDamagers.Add(EventInstigator, GetWorld()->GetTimeSeconds());
+	}
+
+	const float ActualDamage = FMath::Min(CurrentHP, DamageAmount);
+	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
+	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+
+	if (CurrentHP <= 0.f)
+	{
+		bIsDead = true;
+		OnDied.Broadcast(GetOwner(), EventInstigator);
+	}
+
+	return ActualDamage;
+}
+
+void UPlayerStatComp::Heal(float HealAmount)
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+	if (bIsDead || HealAmount <= 0.f)
+	{
+		return;
+	}
+
+	CurrentHP = FMath::Clamp(CurrentHP + HealAmount, 0.f, MaxHP);
+	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+}
+
+void UPlayerStatComp::AddXP(int32 Amount)
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority() || Amount <= 0)
+	{
+		return;
+	}
+
+	CurrentXP += Amount;
+
+	while (Level < MaxLevel && LevelXPThresholds.IsValidIndex(Level))
+	{
+		if (CurrentXP >= LevelXPThresholds[Level])
+		{
+			Level++;
+			RecalculateMaxHP(true);
+
+			// Design doc: grant trait selection at Lv.3 and Lv.5
+			if (Level == 3 || Level == 5)
+			{
+				PendingTraitPoints++;
+				OnTraitPointsChanged.Broadcast(PendingTraitPoints);
+			}
+
+			OnLevelUp.Broadcast(Level);
+		}
+		else
+		{
+			break;
+		}
+	}
+
+	OnXPChanged.Broadcast(CurrentXP, GetNextLevelXP(), Level);
+}
+
+void UPlayerStatComp::SelectTrait(ETraitType Trait)
+{
+	if (GetOwner() == nullptr)
+	{
+		return;
+	}
+	if (!GetOwner()->HasAuthority())
+	{
+		Server_SelectTrait(Trait);
+		return;
+	}
+
+	if (PendingTraitPoints <= 0)
+	{
+		return;
+	}
+
+	PendingTraitPoints--;
+	switch (Trait)
+	{
+	case ETraitType::Firepower:
+		FirepowerStacks++;
+		break;
+	case ETraitType::Mobility:
+		MobilityStacks++;
+		break;
+	case ETraitType::Survival:
+		SurvivalStacks++;
+		RecalculateMaxHP(true);
+		break;
+	}
+
+	OnTraitPointsChanged.Broadcast(PendingTraitPoints);
+}
+
+void UPlayerStatComp::Server_SelectTrait_Implementation(ETraitType Trait)
+{
+	SelectTrait(Trait);
+}
+
+void UPlayerStatComp::ResetForRespawn()
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+
+	bIsDead = false;
+	RecentDamagers.Empty();
+	RecalculateMaxHP(false);
+	CurrentHP = MaxHP;
+	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+}
+
+TArray<AController*> UPlayerStatComp::GetAssistControllers(AController* KillerController) const
+{
+	TArray<AController*> Result;
+	if (GetWorld() == nullptr)
+	{
+		return Result;
+	}
+	const float Now = GetWorld()->GetTimeSeconds();
+	for (const auto& Pair : RecentDamagers)
+	{
+		AController* Ctrl = Pair.Key.Get();
+		if (Ctrl != nullptr && Ctrl != KillerController && (Now - Pair.Value) <= AssistWindowSeconds)
+		{
+			Result.Add(Ctrl);
+		}
+	}
+	return Result;
+}
+
+int32 UPlayerStatComp::GetNextLevelXP() const
+{
+	if (Level < MaxLevel && LevelXPThresholds.IsValidIndex(Level))
+	{
+		return LevelXPThresholds[Level];
+	}
+	return (LevelXPThresholds.Num() > 0) ? LevelXPThresholds.Last() : 700;
+}
+
+float UPlayerStatComp::GetDamageMultiplier() const
+{
+	const float LevelBonus = FMath::Max(0, Level - 1) * DamageBonusPerLevel;
+	const float TraitBonus = FirepowerStacks * 0.10f;
+	return 1.0f + LevelBonus + TraitBonus;
+}
+
+float UPlayerStatComp::GetDashCooldownMultiplier() const
+{
+	// Additive: 1 stack = 0.8x, 2 stacks = 0.6x
+	return FMath::Max(0.4f, 1.0f - (MobilityStacks * 0.20f));
+}
+
+void UPlayerStatComp::RecalculateMaxHP(bool bHealAddedAmount)
+{
+	const float OldMaxHP = MaxHP;
+	const float LevelHP = FMath::Max(0, Level - 1) * HPPerLevel;
+	const float SurvivalHP = BaseMaxHP * (SurvivalStacks * 0.15f);
+	MaxHP = BaseMaxHP + LevelHP + SurvivalHP;
+
+	if (bHealAddedAmount && !bIsDead && MaxHP > OldMaxHP)
+	{
+		CurrentHP = FMath::Clamp(CurrentHP + (MaxHP - OldMaxHP), 0.f, MaxHP);
+	}
+	else
+	{
+		CurrentHP = FMath::Clamp(CurrentHP, 0.f, MaxHP);
+	}
+
+	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+}
+
+void UPlayerStatComp::OnRep_Health()
+{
+	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+}
+
+void UPlayerStatComp::OnRep_Progression()
+{
+	OnXPChanged.Broadcast(CurrentXP, GetNextLevelXP(), Level);
+}
+
+void UPlayerStatComp::OnRep_PendingTraitPoints()
+{
+	OnTraitPointsChanged.Broadcast(PendingTraitPoints);
+}

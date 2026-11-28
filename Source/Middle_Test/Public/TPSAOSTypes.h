@@ -1,0 +1,210 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "TPSAOSTypes.generated.h"
+
+class UStaticMesh;
+
+UENUM(BlueprintType)
+enum class ETeamType : uint8
+{
+	None    UMETA(DisplayName = "None"),
+	Blue    UMETA(DisplayName = "Blue Team"),
+	Red     UMETA(DisplayName = "Red Team"),
+	Neutral UMETA(DisplayName = "Neutral")
+};
+
+UENUM(BlueprintType)
+enum class ELaneType : uint8
+{
+	Top    UMETA(DisplayName = "Top Lane"),
+	Bottom UMETA(DisplayName = "Bottom Lane"),
+	Center UMETA(DisplayName = "Center")
+};
+
+UENUM(BlueprintType)
+enum class EWeaponType : uint8
+{
+	AssaultRifle UMETA(DisplayName = "Assault Rifle"),
+	Shotgun      UMETA(DisplayName = "Shotgun"),
+	SniperRifle  UMETA(DisplayName = "Sniper Rifle"),
+	Melee        UMETA(DisplayName = "Melee Weapon")
+};
+
+UENUM(BlueprintType)
+enum class EPlayerMoveState : uint8
+{
+	Normal    UMETA(DisplayName = "Normal"),
+	Sprinting UMETA(DisplayName = "Sprinting"),
+	Firing    UMETA(DisplayName = "Firing"),
+	Aiming    UMETA(DisplayName = "Aiming"),
+	Sliding   UMETA(DisplayName = "Sliding"),
+	Dashing   UMETA(DisplayName = "Dashing")
+};
+
+UENUM(BlueprintType)
+enum class ETraitType : uint8
+{
+	Firepower UMETA(DisplayName = "Firepower (+10%p Damage)"),
+	Mobility  UMETA(DisplayName = "Mobility (-20% Dash Cooldown)"),
+	Survival  UMETA(DisplayName = "Survival (+15% Base Max HP)")
+};
+
+UENUM(BlueprintType)
+enum class EMinionType : uint8
+{
+	MeleeInfantry UMETA(DisplayName = "Melee Infantry"),
+	RangedSupport UMETA(DisplayName = "Ranged Support"),
+	Siege         UMETA(DisplayName = "Siege Robot")
+};
+
+UENUM(BlueprintType)
+enum class EMatchPhase : uint8
+{
+	Waiting    UMETA(DisplayName = "Waiting"),
+	Preparing  UMETA(DisplayName = "Preparing"),
+	InProgress UMETA(DisplayName = "In Progress"),
+	Ended      UMETA(DisplayName = "Ended")
+};
+
+USTRUCT(BlueprintType)
+struct FWeaponData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	EWeaponType WeaponType = EWeaponType::AssaultRifle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	FText WeaponName = FText::FromString(TEXT("Assault Rifle"));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float BaseDamage = 18.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	int32 PelletCount = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float SpreadHalfAngleDeg = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float RPM = 600.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	int32 MaxAmmo = 30;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float ReloadTime = 1.8f;
+
+	/** Effective range in cm (1m = 100cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float EffectiveRange = 4000.f;
+
+	/** Maximum trace range in cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float MaxRange = 12000.f;
+
+	/** Minimum damage ratio at MaxRange (e.g. 0.5 = 50% damage). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float MinDamageFalloffRatio = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	bool bIsAutomatic = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	bool bIsMelee = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float MeleeSweepRadius = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	bool bUsesSniperScope = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	float AimFOV = 70.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	UStaticMesh* WeaponMesh = nullptr;
+
+	float GetFireInterval() const
+	{
+		return (RPM > 0.f) ? (60.f / RPM) : 0.5f;
+	}
+
+	static FWeaponData MakeDefault(EWeaponType Type)
+	{
+		FWeaponData Data;
+		Data.WeaponType = Type;
+		switch (Type)
+		{
+		case EWeaponType::AssaultRifle:
+			Data.WeaponName = FText::FromString(TEXT("Assault Rifle"));
+			Data.BaseDamage = 18.f;
+			Data.PelletCount = 1;
+			Data.SpreadHalfAngleDeg = 0.8f;
+			Data.RPM = 600.f;
+			Data.MaxAmmo = 30;
+			Data.ReloadTime = 1.8f;
+			Data.EffectiveRange = 4000.f;
+			Data.MaxRange = 12000.f;
+			Data.bIsAutomatic = true;
+			Data.bIsMelee = false;
+			Data.bUsesSniperScope = false;
+			Data.AimFOV = 70.f;
+			break;
+
+		case EWeaponType::Shotgun:
+			Data.WeaponName = FText::FromString(TEXT("Shotgun"));
+			Data.BaseDamage = 12.f;
+			Data.PelletCount = 8;
+			Data.SpreadHalfAngleDeg = 5.5f;
+			Data.RPM = 80.f;
+			Data.MaxAmmo = 6;
+			Data.ReloadTime = 2.5f;
+			Data.EffectiveRange = 1200.f;
+			Data.MaxRange = 3500.f;
+			Data.MinDamageFalloffRatio = 0.35f;
+			Data.bIsAutomatic = false;
+			Data.bIsMelee = false;
+			Data.bUsesSniperScope = false;
+			Data.AimFOV = 75.f;
+			break;
+
+		case EWeaponType::SniperRifle:
+			Data.WeaponName = FText::FromString(TEXT("Sniper Rifle"));
+			Data.BaseDamage = 85.f;
+			Data.PelletCount = 1;
+			Data.SpreadHalfAngleDeg = 0.0f;
+			Data.RPM = 50.f;
+			Data.MaxAmmo = 5;
+			Data.ReloadTime = 2.8f;
+			Data.EffectiveRange = 10000.f;
+			Data.MaxRange = 50000.f;
+			Data.MinDamageFalloffRatio = 0.8f;
+			Data.bIsAutomatic = false;
+			Data.bIsMelee = false;
+			Data.bUsesSniperScope = true;
+			Data.AimFOV = 45.f;
+			break;
+
+		case EWeaponType::Melee:
+			Data.WeaponName = FText::FromString(TEXT("Combat Blade"));
+			Data.BaseDamage = 55.f;
+			Data.PelletCount = 1;
+			Data.SpreadHalfAngleDeg = 0.0f;
+			Data.RPM = 80.f;
+			Data.MaxAmmo = 0; // Unlimited
+			Data.ReloadTime = 0.f;
+			Data.EffectiveRange = 250.f;
+			Data.MaxRange = 250.f;
+			Data.MinDamageFalloffRatio = 1.0f;
+			Data.bIsAutomatic = false;
+			Data.bIsMelee = true;
+			Data.MeleeSweepRadius = 65.f;
+			Data.bUsesSniperScope = false;
+			Data.AimFOV = 90.f;
+			break;
+		}
+		return Data;
+	}
+};
