@@ -22,5 +22,8 @@ void UPlayerAnim::NativeUpdateAnimation(float DeltaSeconds)
 	// Set Speed, Direction, isAir 
 	Speed = me->GetVelocity().Dot(me->GetActorForwardVector());
 	Direction = me->GetVelocity().Dot(me->GetActorRightVector());
-	isAir = me->GetCharacterMovement()->IsFalling();
+	if (UCharacterMovementComponent* MovementComp = me->GetCharacterMovement())
+	{
+		isAir = MovementComp->IsFalling();
+	}
 }
