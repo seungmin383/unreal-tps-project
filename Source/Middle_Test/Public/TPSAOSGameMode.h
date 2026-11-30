@@ -46,6 +46,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Boss")
 	float BossWaveBuffDuration = 60.f;
 
+	/** If true and no ProductionCore exists in the level, spawns a ready-to-play test arena automatically */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|TestArena")
+	bool bAutoSpawnDefaultTestArena = true;
+
+	/** Half-size of auto-spawned test arena in cm (auto-shrinks if level floor is smaller) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|TestArena")
+	float AutoArenaHalfSize = 900.f;
+
+	/** Boss activation delay in auto-spawned test arena (seconds) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|TestArena")
+	float AutoArenaBossActivationTime = 30.f;
+
 public:
 	UFUNCTION(BlueprintCallable, Category = "Match")
 	void StartMatchFlow();
@@ -69,6 +81,9 @@ protected:
 	FTransform FindTeamSpawnTransform(ETeamType Team) const;
 	void UpdateCoreRatiosInGameState();
 	ETeamType AssignBalancedTeam() const;
+	void SpawnDefaultTestArenaIfNeeded();
+	bool TryFindGround(const FVector& TargetXY, float FallbackZ, FVector& OutImpactPoint) const;
+	FVector SnapToGround(const FVector& TargetXY, float FallbackZ, float VerticalOffset) const;
 
 protected:
 	float PrepareTimer = 0.f;

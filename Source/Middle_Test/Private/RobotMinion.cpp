@@ -1,15 +1,18 @@
 #include "RobotMinion.h"
 
 #include "AIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "ProductionCore.h"
 #include "TPSAOSGameMode.h"
 #include "TPS_Player.h"
 #include "TurretActor.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/ConstructorHelpers.h"
 
 ARobotMinion::ARobotMinion()
 {
@@ -17,6 +20,21 @@ ARobotMinion::ARobotMinion()
 	bReplicates = true;
 	SetReplicateMovement(true);
 	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+
+	static ConstructorHelpers::FObjectFinder<USkeletalMesh> DefaultSkMesh(
+		TEXT("/Script/Engine.SkeletalMesh'/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple'"));
+	if (DefaultSkMesh.Succeeded() && GetMesh() != nullptr)
+	{
+		GetMesh()->SetSkeletalMesh(DefaultSkMesh.Object);
+		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
+		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+	}
+
+	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
+	StatusText->SetupAttachment(RootComponent);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 120.f));
+	StatusText->SetHorizontalAlignment(EHTA_Center);
+	StatusText->SetWorldSize(26.f);
 
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -99,6 +117,10 @@ void ARobotMinion::InitMinion(ETeamType InTeam, EMinionType InType, const TArray
 	{
 		MoveComp->MaxWalkSpeed = MoveSpeed;
 	}
+
+	const float Scale = (InType == EMinionType::Siege) ? 1.35f : ((InType == EMinionType::RangedSupport) ? 0.8f : 0.9f);
+	SetActorScale3D(FVector(Scale));
+	UpdateStatusText();
 }
 
 void ARobotMinion::Tick(float DeltaTime)
@@ -281,11 +303,13 @@ AActor* ARobotMinion::AcquireBestTarget() const
 
 void ARobotMinion::MoveTowardsLocation(const FVector& Dest)
 {
+	bool bMovedByNav = false;
 	if (AAIController* AICon = Cast<AAIController>(GetController()))
 	{
-		AICon->MoveToLocation(Dest, 100.f);
+		const EPathFollowingRequestResult::Type Result = AICon->MoveToLocation(Dest, 100.f);
+		bMovedByNav = (Result != EPathFollowingRequestResult::Failed);
 	}
-	else
+	if (!bMovedByNav)
 	{
 		const FVector Dir = (Dest - GetActorLocation()).GetSafeNormal2D();
 		AddMovementInput(Dir, 1.f);
@@ -336,6 +360,7 @@ float ARobotMinion::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	const float ActualDamage = FMath::Min(CurrentHP, DamageAmount);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
 	{
@@ -369,4 +394,18 @@ void ARobotMinion::HandleDeath()
 void ARobotMinion::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
+}
+
+void ARobotMinion::UpdateStatusText()
+{
+	if (StatusText == nullptr)
+	{
+		return;
+	}
+	const FString TeamLabel = (Team == ETeamType::Blue) ? TEXT("B") : TEXT("R");
+	const FString TypeLabel = (MinionType == EMinionType::Siege) ? TEXT("SIEGE") : ((MinionType == EMinionType::RangedSupport) ? TEXT("RNG") : TEXT("MEL"));
+	const FString BuffLabel = bIsBossEmpowered ? TEXT("+") : TEXT("");
+	StatusText->SetTextRenderColor((Team == ETeamType::Blue) ? FColor::Cyan : FColor::Red);
+	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[%s-%s%s] %.0f"), *TeamLabel, *TypeLabel, *BuffLabel, CurrentHP)));
 }

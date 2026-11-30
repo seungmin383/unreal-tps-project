@@ -245,6 +245,11 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	PlayerInputComponent->BindKey(EKeys::One, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot1);
 	PlayerInputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot2);
 	PlayerInputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ATPS_Player::SelectWeaponSlot3);
+
+	// Trait selection at Lv.3 and Lv.5
+	PlayerInputComponent->BindKey(EKeys::F1, IE_Pressed, this, &ATPS_Player::SelectTraitFirepower);
+	PlayerInputComponent->BindKey(EKeys::F2, IE_Pressed, this, &ATPS_Player::SelectTraitMobility);
+	PlayerInputComponent->BindKey(EKeys::F3, IE_Pressed, this, &ATPS_Player::SelectTraitSurvival);
 }
 
 float ATPS_Player::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
@@ -571,5 +576,29 @@ void ATPS_Player::SelectWeaponSlot3()
 	if (playerCombatComponent != nullptr && IsAlive_Implementation())
 	{
 		playerCombatComponent->SwitchWeaponSlot(2);
+	}
+}
+
+void ATPS_Player::SelectTraitFirepower()
+{
+	if (playerStatComponent != nullptr)
+	{
+		playerStatComponent->SelectTrait(ETraitType::Firepower);
+	}
+}
+
+void ATPS_Player::SelectTraitMobility()
+{
+	if (playerStatComponent != nullptr)
+	{
+		playerStatComponent->SelectTrait(ETraitType::Mobility);
+	}
+}
+
+void ATPS_Player::SelectTraitSurvival()
+{
+	if (playerStatComponent != nullptr)
+	{
+		playerStatComponent->SelectTrait(ETraitType::Survival);
 	}
 }

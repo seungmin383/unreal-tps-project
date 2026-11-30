@@ -4,8 +4,10 @@
 #include "TPSAOSGameMode.h"
 #include "TPS_Player.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "EngineUtils.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/ConstructorHelpers.h"
 
 AProductionCore::AProductionCore()
 {
@@ -14,6 +16,19 @@ AProductionCore::AProductionCore()
 
 	CoreMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CoreMesh"));
 	RootComponent = CoreMesh;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeAsset(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (CubeAsset.Succeeded())
+	{
+		CoreMesh->SetStaticMesh(CubeAsset.Object);
+		CoreMesh->SetWorldScale3D(FVector(2.5f, 2.5f, 2.5f));
+	}
+
+	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
+	StatusText->SetupAttachment(RootComponent);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 80.f));
+	StatusText->SetHorizontalAlignment(EHTA_Center);
+	StatusText->SetWorldSize(42.f);
 }
 
 void AProductionCore::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -35,6 +50,7 @@ void AProductionCore::BeginPlay()
 		bIsImmune = true;
 		bIsDestroyed = false;
 	}
+	UpdateStatusText();
 }
 
 void AProductionCore::Tick(float DeltaTime)
@@ -74,6 +90,7 @@ void AProductionCore::SetImmune(bool bNewImmune)
 	}
 	bIsImmune = bNewImmune;
 	OnImmunityChanged.Broadcast(bIsImmune);
+	UpdateStatusText();
 }
 
 float AProductionCore::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
@@ -97,6 +114,7 @@ float AProductionCore::TakeDamage(float DamageAmount, FDamageEvent const& Damage
 	const float ActualDamage = FMath::Min(CurrentHP, FinalDamage);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
 	{
@@ -113,9 +131,23 @@ float AProductionCore::TakeDamage(float DamageAmount, FDamageEvent const& Damage
 void AProductionCore::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 }
 
 void AProductionCore::OnRep_Immune()
 {
 	OnImmunityChanged.Broadcast(bIsImmune);
+	UpdateStatusText();
+}
+
+void AProductionCore::UpdateStatusText()
+{
+	if (StatusText == nullptr)
+	{
+		return;
+	}
+	const FString TeamLabel = (Team == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED");
+	const FString ImmuneLabel = bIsImmune ? TEXT(" [IMMUNE]") : TEXT("");
+	StatusText->SetTextRenderColor((Team == ETeamType::Blue) ? FColor::Cyan : FColor::Red);
+	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[%s CORE]%s\n%.0f / %.0f"), *TeamLabel, *ImmuneLabel, CurrentHP, MaxHP)));
 }

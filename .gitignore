@@ -8,3 +8,6 @@
 /.idea/
 /.vs/
 /*.sln
+
+# External Fab asset packs (kept locally in Content/Fab)
+/Content/Fab/

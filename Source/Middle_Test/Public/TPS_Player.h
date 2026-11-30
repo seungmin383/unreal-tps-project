@@ -137,6 +137,9 @@ public:
 	void SelectWeaponSlot1();
 	void SelectWeaponSlot2();
 	void SelectWeaponSlot3();
+	void SelectTraitFirepower();
+	void SelectTraitMobility();
+	void SelectTraitSurvival();
 
 	UFUNCTION(BlueprintPure, Category = "Combat")
 	bool IsAiming() const { return isAimming; }

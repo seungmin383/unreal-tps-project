@@ -6,6 +6,8 @@
 #include "TeamInterface.h"
 #include "CentralBoss.generated.h"
 
+class UTextRenderComponent;
+
 UENUM(BlueprintType)
 enum class EBossAttackPattern : uint8
 {
@@ -40,6 +42,9 @@ public:
 	virtual bool IsAlive_Implementation() const override { return bIsActive; }
 
 public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UTextRenderComponent* StatusText = nullptr;
+
 	/** Design doc 11.2 defaults */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Config")
 	float InitialActivationTime = 180.f; // 3 minutes into match
@@ -94,6 +99,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_Health();
+
+	void UpdateStatusText();
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Boss")

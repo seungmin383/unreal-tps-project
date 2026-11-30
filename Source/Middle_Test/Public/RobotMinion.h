@@ -6,6 +6,8 @@
 #include "TeamInterface.h"
 #include "RobotMinion.generated.h"
 
+class UTextRenderComponent;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnMinionHealthChanged, float, CurrentHP, float, MaxHP);
 
 UCLASS()
@@ -45,6 +47,9 @@ public:
 	bool IsEmpowered() const { return bIsBossEmpowered; }
 
 public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UTextRenderComponent* StatusText = nullptr;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Minion")
 	ETeamType Team = ETeamType::Blue;
 
@@ -89,6 +94,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_Health();
+
+	void UpdateStatusText();
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Minion")

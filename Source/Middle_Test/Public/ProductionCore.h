@@ -7,6 +7,7 @@
 #include "ProductionCore.generated.h"
 
 class UStaticMeshComponent;
+class UTextRenderComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCoreHealthChanged, float, CurrentHP, float, MaxHP);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCoreImmunityChanged, bool, bIsImmune);
@@ -34,6 +35,9 @@ public:
 	virtual bool IsAlive_Implementation() const override { return !bIsDestroyed; }
 
 	UFUNCTION(BlueprintCallable, Category = "Core")
+	void SetTeam(ETeamType NewTeam) { Team = NewTeam; UpdateStatusText(); }
+
+	UFUNCTION(BlueprintCallable, Category = "Core")
 	void SetImmune(bool bNewImmune);
 
 	UFUNCTION(BlueprintPure, Category = "Core")
@@ -54,6 +58,9 @@ public:
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UStaticMeshComponent* CoreMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UTextRenderComponent* StatusText = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Core")
 	ETeamType Team = ETeamType::Blue;
@@ -83,6 +90,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_Immune();
+
+	void UpdateStatusText();
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Core")

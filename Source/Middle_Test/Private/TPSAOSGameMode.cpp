@@ -1,26 +1,46 @@
 #include "TPSAOSGameMode.h"
 
+#include "CentralBoss.h"
+#include "MinionSpawner.h"
+#include "NeutralRobot.h"
 #include "PlayerStatComp.h"
 #include "ProductionCore.h"
 #include "TPSAOSGameState.h"
+#include "TPSAOSHUD.h"
 #include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
 #include "TurretActor.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "UObject/ConstructorHelpers.h"
 
 ATPSAOSGameMode::ATPSAOSGameMode()
 {
 	PrimaryActorTick.bCanEverTick = true;
 
-	DefaultPawnClass = ATPS_Player::StaticClass();
+	static ConstructorHelpers::FClassFinder<APawn> BPTPSPlayerClass(TEXT("/Game/BP/BPTPS_Player"));
+	if (BPTPSPlayerClass.Succeeded())
+	{
+		DefaultPawnClass = BPTPSPlayerClass.Class;
+	}
+	else
+	{
+		DefaultPawnClass = ATPS_Player::StaticClass();
+	}
+
 	GameStateClass = ATPSAOSGameState::StaticClass();
 	PlayerStateClass = ATPSAOSPlayerState::StaticClass();
+	HUDClass = ATPSAOSHUD::StaticClass();
 }
 
 void ATPSAOSGameMode::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (bAutoSpawnDefaultTestArena)
+	{
+		SpawnDefaultTestArenaIfNeeded();
+	}
 
 	if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
 	{
@@ -275,21 +295,24 @@ FTransform ATPSAOSGameMode::FindTeamSpawnTransform(ETeamType Team) const
 		}
 	}
 
-	// Fallback: spawn near friendly ProductionCore
+	// Fallback: spawn near friendly ProductionCore only if there is solid ground there
 	for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
 	{
 		if (AProductionCore* Core = *It)
 		{
 			if (Core->Team == Team)
 			{
-				FTransform CoreTM = Core->GetActorTransform();
-				CoreTM.AddToTranslation(FVector(0.f, 0.f, 120.f) - Core->GetActorForwardVector() * 350.f);
-				return CoreTM;
+				const FVector CandidateXY = Core->GetActorLocation() + Core->GetActorForwardVector() * 250.f;
+				FVector GroundPt;
+				if (TryFindGround(CandidateXY, Core->GetActorLocation().Z, GroundPt))
+				{
+					return FTransform(Core->GetActorRotation(), GroundPt + FVector(0.f, 0.f, 100.f));
+				}
 			}
 		}
 	}
 
-	// Final fallback: any PlayerStart
+	// Final fallback: any PlayerStart in the level (guaranteed on floor)
 	for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
 	{
 		if (APlayerStart* Start = *It)
@@ -506,4 +529,160 @@ void ATPSAOSGameMode::EndMatchWithWinner(ETeamType Winner, const FText& Reason)
 	GS->MatchPhase = EMatchPhase::Ended;
 	GS->WinningTeam = Winner;
 	GS->Multicast_BroadcastAnnouncement(Reason);
+}
+
+bool ATPSAOSGameMode::TryFindGround(const FVector& TargetXY, float FallbackZ, FVector& OutImpactPoint) const
+{
+	if (GetWorld() == nullptr)
+	{
+		return false;
+	}
+	FHitResult Hit;
+	const FVector TraceStart(TargetXY.X, TargetXY.Y, FallbackZ + 1500.f);
+	const FVector TraceEnd(TargetXY.X, TargetXY.Y, FallbackZ - 1500.f);
+	FCollisionQueryParams Params;
+	if (GetWorld()->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_WorldStatic, Params))
+	{
+		OutImpactPoint = Hit.ImpactPoint;
+		return true;
+	}
+	return false;
+}
+
+FVector ATPSAOSGameMode::SnapToGround(const FVector& TargetXY, float FallbackZ, float VerticalOffset) const
+{
+	FVector GroundPt;
+	if (TryFindGround(TargetXY, FallbackZ, GroundPt))
+	{
+		return GroundPt + FVector(0.f, 0.f, VerticalOffset);
+	}
+	return FVector(TargetXY.X, TargetXY.Y, FallbackZ + VerticalOffset);
+}
+
+void ATPSAOSGameMode::SpawnDefaultTestArenaIfNeeded()
+{
+	if (GetWorld() == nullptr)
+	{
+		return;
+	}
+
+	// Do not auto-spawn if the level already has a ProductionCore placed
+	for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
+	{
+		return;
+	}
+
+	// Center arena around first PlayerStart (or origin)
+	FVector Center = FVector::ZeroVector;
+	for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+	{
+		Center = (*It)->GetActorLocation();
+		break;
+	}
+
+	const float BaseZ = Center.Z;
+
+	// Automatically shrink arena half-size until all 4 corners sit on solid ground
+	float S = AutoArenaHalfSize;
+	while (S > 300.f)
+	{
+		FVector Dummy;
+		const bool bAllCornersHaveGround =
+			TryFindGround(Center + FVector(-S, -S, 0.f), BaseZ, Dummy) &&
+			TryFindGround(Center + FVector(S, S, 0.f), BaseZ, Dummy) &&
+			TryFindGround(Center + FVector(-S, S, 0.f), BaseZ, Dummy) &&
+			TryFindGround(Center + FVector(S, -S, 0.f), BaseZ, Dummy);
+
+		if (bAllCornersHaveGround)
+		{
+			break;
+		}
+		S -= 150.f;
+	}
+
+	const FVector BlueBaseXY = Center + FVector(-S, -S, 0.f);
+	const FVector RedBaseXY = Center + FVector(S, S, 0.f);
+	const FVector TopCornerXY = Center + FVector(-S, S, 0.f);
+	const FVector BotCornerXY = Center + FVector(S, -S, 0.f);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+	// 1) Cores (Blue & Red) - face inward toward center so spawning in front is inside the arena
+	const FRotator BlueCoreRot = (Center - BlueBaseXY).GetSafeNormal2D().Rotation();
+	const FRotator RedCoreRot = (Center - RedBaseXY).GetSafeNormal2D().Rotation();
+	if (AProductionCore* BlueCore = GetWorld()->SpawnActor<AProductionCore>(AProductionCore::StaticClass(), SnapToGround(BlueBaseXY, BaseZ, 125.f), BlueCoreRot, SpawnParams))
+	{
+		BlueCore->SetTeam(ETeamType::Blue);
+	}
+	if (AProductionCore* RedCore = GetWorld()->SpawnActor<AProductionCore>(AProductionCore::StaticClass(), SnapToGround(RedBaseXY, BaseZ, 125.f), RedCoreRot, SpawnParams))
+	{
+		RedCore->SetTeam(ETeamType::Red);
+	}
+
+	// 2) Turrets (2 Blue + 2 Red)
+	const FVector BlueTopTurretXY = FMath::Lerp(BlueBaseXY, TopCornerXY, 0.55f);
+	const FVector BlueBotTurretXY = FMath::Lerp(BlueBaseXY, BotCornerXY, 0.55f);
+	const FVector RedTopTurretXY = FMath::Lerp(RedBaseXY, TopCornerXY, 0.55f);
+	const FVector RedBotTurretXY = FMath::Lerp(RedBaseXY, BotCornerXY, 0.55f);
+
+	if (ATurretActor* T = GetWorld()->SpawnActor<ATurretActor>(ATurretActor::StaticClass(), SnapToGround(BlueTopTurretXY, BaseZ, 150.f), FRotator::ZeroRotator, SpawnParams))
+	{
+		T->SetTeam(ETeamType::Blue);
+		T->Lane = ELaneType::Top;
+	}
+	if (ATurretActor* T = GetWorld()->SpawnActor<ATurretActor>(ATurretActor::StaticClass(), SnapToGround(BlueBotTurretXY, BaseZ, 150.f), FRotator::ZeroRotator, SpawnParams))
+	{
+		T->SetTeam(ETeamType::Blue);
+		T->Lane = ELaneType::Bottom;
+	}
+	if (ATurretActor* T = GetWorld()->SpawnActor<ATurretActor>(ATurretActor::StaticClass(), SnapToGround(RedTopTurretXY, BaseZ, 150.f), FRotator::ZeroRotator, SpawnParams))
+	{
+		T->SetTeam(ETeamType::Red);
+		T->Lane = ELaneType::Top;
+	}
+	if (ATurretActor* T = GetWorld()->SpawnActor<ATurretActor>(ATurretActor::StaticClass(), SnapToGround(RedBotTurretXY, BaseZ, 150.f), FRotator::ZeroRotator, SpawnParams))
+	{
+		T->SetTeam(ETeamType::Red);
+		T->Lane = ELaneType::Bottom;
+	}
+
+	// 3) Minion Spawners (Blue Top/Bot, Red Top/Bot)
+	auto SpawnLaneSpawner = [&](ETeamType SpawnerTeam, ELaneType SpawnerLane, const FVector& StartXY, const FVector& CornerXY, const FVector& EndXY)
+	{
+		const FVector SpawnPos = SnapToGround(FMath::Lerp(StartXY, CornerXY, 0.15f), BaseZ, 60.f);
+		const FRotator Facing = (CornerXY - StartXY).GetSafeNormal2D().Rotation();
+		if (AMinionSpawner* Spawner = GetWorld()->SpawnActor<AMinionSpawner>(AMinionSpawner::StaticClass(), SpawnPos, Facing, SpawnParams))
+		{
+			Spawner->Team = SpawnerTeam;
+			Spawner->Lane = SpawnerLane;
+			Spawner->DirectWaypoints = {
+				SnapToGround(CornerXY, BaseZ, 50.f),
+				SnapToGround(EndXY, BaseZ, 50.f)
+			};
+		}
+	};
+
+	SpawnLaneSpawner(ETeamType::Blue, ELaneType::Top, BlueBaseXY, TopCornerXY, RedBaseXY);
+	SpawnLaneSpawner(ETeamType::Blue, ELaneType::Bottom, BlueBaseXY, BotCornerXY, RedBaseXY);
+	SpawnLaneSpawner(ETeamType::Red, ELaneType::Top, RedBaseXY, TopCornerXY, BlueBaseXY);
+	SpawnLaneSpawner(ETeamType::Red, ELaneType::Bottom, RedBaseXY, BotCornerXY, BlueBaseXY);
+
+	// 4) 4 Neutral Robot Camps
+	const TArray<FVector> NeutralOffsets = {
+		FVector(-S * 0.45f, S * 0.45f, 0.f),
+		FVector(S * 0.45f, S * 0.45f, 0.f),
+		FVector(-S * 0.45f, -S * 0.45f, 0.f),
+		FVector(S * 0.45f, -S * 0.45f, 0.f)
+	};
+	for (const FVector& Offset : NeutralOffsets)
+	{
+		GetWorld()->SpawnActor<ANeutralRobot>(ANeutralRobot::StaticClass(), SnapToGround(Center + Offset, BaseZ, 95.f), FRotator::ZeroRotator, SpawnParams);
+	}
+
+	// 5) Central Boss
+	if (ACentralBoss* Boss = GetWorld()->SpawnActor<ACentralBoss>(ACentralBoss::StaticClass(), SnapToGround(Center, BaseZ, 190.f), FRotator::ZeroRotator, SpawnParams))
+	{
+		Boss->InitialActivationTime = AutoArenaBossActivationTime;
+	}
 }

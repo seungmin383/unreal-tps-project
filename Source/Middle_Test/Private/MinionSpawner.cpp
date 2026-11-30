@@ -68,6 +68,10 @@ void AMinionSpawner::SpawnWave()
 			Waypoints.Add(WP->GetActorLocation());
 		}
 	}
+	if (Waypoints.Num() == 0)
+	{
+		Waypoints = DirectWaypoints;
+	}
 
 	bool bBossEmpowered = false;
 	if (ATPSAOSGameMode* GM = GetWorld()->GetAuthGameMode<ATPSAOSGameMode>())

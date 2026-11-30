@@ -6,6 +6,8 @@
 #include "TeamInterface.h"
 #include "NeutralRobot.generated.h"
 
+class UTextRenderComponent;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnNeutralHealthChanged, float, CurrentHP, float, MaxHP);
 
 UCLASS()
@@ -31,6 +33,9 @@ public:
 	virtual bool IsAlive_Implementation() const override { return !bIsDead; }
 
 public:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UTextRenderComponent* StatusText = nullptr;
+
 	/** Design doc 10.2 defaults */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Neutral|Stats")
 	float MaxHP = 300.f;
@@ -71,6 +76,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_Health();
+
+	void UpdateStatusText();
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Neutral")

@@ -7,6 +7,7 @@
 #include "TurretActor.generated.h"
 
 class UStaticMeshComponent;
+class UTextRenderComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnStructureHealthChanged, float, CurrentHP, float, MaxHP);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTurretDestroyedEvent, ATurretActor*, DestroyedTurret);
@@ -33,6 +34,9 @@ public:
 	virtual ETeamType GetTeam_Implementation() const override { return Team; }
 	virtual bool IsAlive_Implementation() const override { return !bIsDestroyed; }
 
+	UFUNCTION(BlueprintCallable, Category = "Turret")
+	void SetTeam(ETeamType NewTeam) { Team = NewTeam; UpdateStatusText(); }
+
 	UFUNCTION(BlueprintPure, Category = "Turret")
 	float GetCurrentHP() const { return CurrentHP; }
 
@@ -48,6 +52,9 @@ public:
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UStaticMeshComponent* TurretMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UTextRenderComponent* StatusText = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Turret")
 	ETeamType Team = ETeamType::Blue;
@@ -94,6 +101,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_Destroyed();
+
+	void UpdateStatusText();
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Turret")

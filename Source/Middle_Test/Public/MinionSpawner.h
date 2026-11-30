@@ -40,6 +40,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Path")
 	TArray<AActor*> WaypointActors;
 
+	/** Optional direct world-space waypoints (used if WaypointActors is empty) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Path")
+	TArray<FVector> DirectWaypoints;
+
 	/** Wave composition: 3 Melee + 3 Ranged (+1 Siege every 3rd wave) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Wave")
 	int32 MeleeCountPerWave = 3;

@@ -1,13 +1,16 @@
 #include "NeutralRobot.h"
 
 #include "AIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "PlayerStatComp.h"
 #include "TPS_Player.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/ConstructorHelpers.h"
 
 ANeutralRobot::ANeutralRobot()
 {
@@ -15,6 +18,23 @@ ANeutralRobot::ANeutralRobot()
 	bReplicates = true;
 	SetReplicateMovement(true);
 	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+
+	static ConstructorHelpers::FObjectFinder<USkeletalMesh> DefaultSkMesh(
+		TEXT("/Script/Engine.SkeletalMesh'/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple'"));
+	if (DefaultSkMesh.Succeeded() && GetMesh() != nullptr)
+	{
+		GetMesh()->SetSkeletalMesh(DefaultSkMesh.Object);
+		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
+		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+	}
+
+	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
+	StatusText->SetupAttachment(RootComponent);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 130.f));
+	StatusText->SetHorizontalAlignment(EHTA_Center);
+	StatusText->SetWorldSize(28.f);
+
+	SetActorScale3D(FVector(1.15f));
 
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -40,6 +60,7 @@ void ANeutralRobot::BeginPlay()
 		CurrentHP = MaxHP;
 		bIsDead = false;
 	}
+	UpdateStatusText();
 }
 
 void ANeutralRobot::Tick(float DeltaTime)
@@ -114,9 +135,17 @@ void ANeutralRobot::Tick(float DeltaTime)
 				AttackCooldown = AttackInterval;
 			}
 		}
-		else if (AAIController* AICon = Cast<AAIController>(GetController()))
+		else
 		{
-			AICon->MoveToLocation(Target->GetActorLocation(), AttackRange * 0.7f);
+			bool bMovedByNav = false;
+			if (AAIController* AICon = Cast<AAIController>(GetController()))
+			{
+				bMovedByNav = (AICon->MoveToLocation(Target->GetActorLocation(), AttackRange * 0.7f) != EPathFollowingRequestResult::Failed);
+			}
+			if (!bMovedByNav)
+			{
+				AddMovementInput((Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D(), 1.f);
+			}
 		}
 	}
 	else
@@ -159,6 +188,7 @@ float ANeutralRobot::TakeDamage(float DamageAmount, FDamageEvent const& DamageEv
 	const float ActualDamage = FMath::Min(CurrentHP, DamageAmount);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
 	{
@@ -213,9 +243,24 @@ void ANeutralRobot::Multicast_SetCampActive_Implementation(bool bActive)
 	{
 		GetMesh()->SetVisibility(bActive, true);
 	}
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(bActive);
+	}
 }
 
 void ANeutralRobot::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
+}
+
+void ANeutralRobot::UpdateStatusText()
+{
+	if (StatusText == nullptr)
+	{
+		return;
+	}
+	StatusText->SetTextRenderColor(FColor::Yellow);
+	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[NEUTRAL]\n%.0f / %.0f"), CurrentHP, MaxHP)));
 }

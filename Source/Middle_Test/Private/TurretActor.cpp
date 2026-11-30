@@ -4,9 +4,11 @@
 #include "TPSAOSGameMode.h"
 #include "TPS_Player.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/ConstructorHelpers.h"
 
 ATurretActor::ATurretActor()
 {
@@ -15,6 +17,19 @@ ATurretActor::ATurretActor()
 
 	TurretMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurretMesh"));
 	RootComponent = TurretMesh;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderAsset(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	if (CylinderAsset.Succeeded())
+	{
+		TurretMesh->SetStaticMesh(CylinderAsset.Object);
+		TurretMesh->SetWorldScale3D(FVector(1.3f, 1.3f, 3.0f));
+	}
+
+	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
+	StatusText->SetupAttachment(RootComponent);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 80.f));
+	StatusText->SetHorizontalAlignment(EHTA_Center);
+	StatusText->SetWorldSize(36.f);
 }
 
 void ATurretActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -34,6 +49,7 @@ void ATurretActor::BeginPlay()
 		CurrentHP = MaxHP;
 		bIsDestroyed = false;
 	}
+	UpdateStatusText();
 }
 
 void ATurretActor::Tick(float DeltaTime)
@@ -173,6 +189,7 @@ float ATurretActor::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	const float ActualDamage = FMath::Min(CurrentHP, FinalDamage);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
 	{
@@ -192,6 +209,7 @@ float ATurretActor::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 void ATurretActor::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 }
 
 void ATurretActor::OnRep_Destroyed()
@@ -201,4 +219,17 @@ void ATurretActor::OnRep_Destroyed()
 		TurretMesh->SetVisibility(false, true);
 		TurretMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
+	UpdateStatusText();
+}
+
+void ATurretActor::UpdateStatusText()
+{
+	if (StatusText == nullptr)
+	{
+		return;
+	}
+	const FString TeamLabel = (Team == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED");
+	StatusText->SetTextRenderColor((Team == ETeamType::Blue) ? FColor::Cyan : FColor::Red);
+	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[%s TURRET]\n%.0f / %.0f"), *TeamLabel, CurrentHP, MaxHP)));
+	StatusText->SetVisibility(!bIsDestroyed);
 }

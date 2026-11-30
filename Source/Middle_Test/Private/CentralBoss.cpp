@@ -4,15 +4,34 @@
 #include "TPSAOSGameState.h"
 #include "TPS_Player.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "Net/UnrealNetwork.h"
+#include "UObject/ConstructorHelpers.h"
 
 ACentralBoss::ACentralBoss()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	bReplicates = true;
 	SetReplicateMovement(true);
+
+	static ConstructorHelpers::FObjectFinder<USkeletalMesh> DefaultSkMesh(
+		TEXT("/Script/Engine.SkeletalMesh'/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple'"));
+	if (DefaultSkMesh.Succeeded() && GetMesh() != nullptr)
+	{
+		GetMesh()->SetSkeletalMesh(DefaultSkMesh.Object);
+		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
+		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+	}
+
+	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
+	StatusText->SetupAttachment(RootComponent);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 140.f));
+	StatusText->SetHorizontalAlignment(EHTA_Center);
+	StatusText->SetWorldSize(36.f);
+
+	SetActorScale3D(FVector(2.2f));
 }
 
 void ACentralBoss::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -103,6 +122,7 @@ void ACentralBoss::ActivateBoss()
 	bIsActive = true;
 	PatternCooldown = 2.0f;
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 	Multicast_SetBossActive(true);
 
 	if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
@@ -238,6 +258,7 @@ float ACentralBoss::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	const float ActualDamage = FMath::Min(CurrentHP, DamageAmount);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
 	{
@@ -284,6 +305,10 @@ void ACentralBoss::Multicast_SetBossActive_Implementation(bool bActive)
 	{
 		GetMesh()->SetVisibility(bActive, true);
 	}
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(bActive);
+	}
 }
 
 void ACentralBoss::Multicast_NotifyTelegraph_Implementation(EBossAttackPattern Pattern, FVector_NetQuantize TargetLocation, float Radius)
@@ -294,4 +319,15 @@ void ACentralBoss::Multicast_NotifyTelegraph_Implementation(EBossAttackPattern P
 void ACentralBoss::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	UpdateStatusText();
+}
+
+void ACentralBoss::UpdateStatusText()
+{
+	if (StatusText == nullptr)
+	{
+		return;
+	}
+	StatusText->SetTextRenderColor(FColor::Orange);
+	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[CENTRAL BOSS]\n%.0f / %.0f"), CurrentHP, MaxHP)));
 }
