@@ -8,6 +8,9 @@
 
 class UStaticMeshComponent;
 class UTextRenderComponent;
+class UDecalComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnStructureHealthChanged, float, CurrentHP, float, MaxHP);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTurretDestroyedEvent, ATurretActor*, DestroyedTurret);
@@ -20,6 +23,7 @@ class MIDDLE_TEST_API ATurretActor : public AActor, public ITeamInterface
 public:
 	ATurretActor();
 
+	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
@@ -35,7 +39,7 @@ public:
 	virtual bool IsAlive_Implementation() const override { return !bIsDestroyed; }
 
 	UFUNCTION(BlueprintCallable, Category = "Turret")
-	void SetTeam(ETeamType NewTeam) { Team = NewTeam; UpdateStatusText(); }
+	void SetTeam(ETeamType NewTeam) { Team = NewTeam; UpdateStatusText(); UpdateRangeIndicator(); }
 
 	UFUNCTION(BlueprintPure, Category = "Turret")
 	float GetCurrentHP() const { return CurrentHP; }
@@ -54,7 +58,32 @@ public:
 	UStaticMeshComponent* TurretMesh = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* TurretYawMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* TurretHeadMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* TurretBarrelMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UTextRenderComponent* StatusText = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UDecalComponent* RangeIndicatorDecal = nullptr;
+
+	/** Hexagonal energy shield dome flashed when attacked from outside AttackRange */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* OutOfRangeShieldMesh = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|UI")
+	bool bShowRangeIndicator = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|UI")
+	UMaterialInterface* RangeIndicatorMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|UI")
+	UMaterialInterface* ShieldMaterial = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Turret")
 	ETeamType Team = ETeamType::Blue;
@@ -83,6 +112,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Stats")
 	float NoMinionProtectionMultiplier = 0.25f;
 
+	/** Turret aiming & barrel recoil animation parameters */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float TurretYawSpeed = 8.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float TurretPitchSpeed = 8.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float MinPitchAngle = -30.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float MaxPitchAngle = 50.f;
+
+	/** Recoil distance in turret-local mesh units (0.075 * 420 scale ~= 31.5 cm) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float BarrelRecoilDistance = 0.075f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret|Animation")
+	float BarrelRecoilRecoverySpeed = 10.f;
+
+	UFUNCTION(BlueprintCallable, Category = "Turret|Animation")
+	void TriggerBarrelRecoil();
+
 	UPROPERTY(BlueprintAssignable, Category = "Turret|Events")
 	FOnStructureHealthChanged OnHealthChanged;
 
@@ -96,6 +148,9 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnAttackVisual(FVector_NetQuantize TargetLocation);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_TriggerOutOfRangeShield();
+
 	UFUNCTION()
 	void OnRep_Health();
 
@@ -103,8 +158,21 @@ protected:
 	void OnRep_Destroyed();
 
 	void UpdateStatusText();
+	void UpdateRangeIndicator();
+	void UpdateAimAndRecoil(float DeltaTime, AActor* AimTarget);
 
 protected:
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* RangeIndicatorMID = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ShieldMID = nullptr;
+
+	float ShieldVisualAlpha = 0.f;
+	bool bAlertRangeVisual = false;
+	float CurrentTurretYaw = 0.f;
+	float CurrentTurretPitch = 0.f;
+	float CurrentRecoilOffset = 0.f;
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Turret")
 	float CurrentHP = 1200.f;
 

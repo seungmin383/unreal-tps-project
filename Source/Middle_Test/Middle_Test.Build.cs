@@ -20,6 +20,7 @@ public class Middle_Test : ModuleRules
 			"GameplayStateTreeModule",
 			"UMG",
 			"Slate",
+			"SlateCore",
 			"NetCore"
 		});
 

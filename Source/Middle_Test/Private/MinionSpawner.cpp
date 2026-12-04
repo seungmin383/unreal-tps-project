@@ -1,5 +1,6 @@
 #include "MinionSpawner.h"
 
+#include "Components/SceneComponent.h"
 #include "RobotMinion.h"
 #include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
@@ -7,6 +8,8 @@
 AMinionSpawner::AMinionSpawner()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	USceneComponent* SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
+	RootComponent = SceneRoot;
 }
 
 void AMinionSpawner::BeginPlay()
@@ -34,14 +37,32 @@ void AMinionSpawner::Tick(float DeltaTime)
 		bFirstWaveSpawned = true;
 		WaveTimer = WaveInterval;
 		SpawnWave();
-		return;
+	}
+	else
+	{
+		WaveTimer -= DeltaTime;
+		if (WaveTimer <= 0.f)
+		{
+			WaveTimer = WaveInterval;
+			SpawnWave();
+		}
 	}
 
-	WaveTimer -= DeltaTime;
-	if (WaveTimer <= 0.f)
+	// Process staggered 1-by-1 minion spawns
+	if (PendingSpawnQueue.Num() > 0)
 	{
-		WaveTimer = WaveInterval;
-		SpawnWave();
+		StaggerTimer -= DeltaTime;
+		if (StaggerTimer <= 0.f)
+		{
+			const EMinionType NextType = PendingSpawnQueue[0];
+			PendingSpawnQueue.RemoveAt(0);
+
+			if (CountAliveOwnedMinions() < MaxAliveMinionsPerLane)
+			{
+				SpawnSingleMinion(NextType, PendingWaypoints, bPendingWaveEmpowered, PendingSpawnIndex++);
+			}
+			StaggerTimer = FMath::Max(0.15f, SpawnStaggerInterval);
+		}
 	}
 }
 
@@ -79,26 +100,32 @@ void AMinionSpawner::SpawnWave()
 		bBossEmpowered = GM->HasActiveWaveBuff(Team);
 	}
 
-	int32 SpawnIdx = 0;
+	PendingWaypoints = Waypoints;
+	bPendingWaveEmpowered = bBossEmpowered;
+	PendingSpawnIndex = 0;
+	StaggerTimer = 0.f;
+
+	// Queue wave in single-file MOBA march order: Melee -> Siege -> Ranged
 	for (int32 i = 0; i < MeleeCountPerWave; ++i)
 	{
-		SpawnSingleMinion(EMinionType::MeleeInfantry, Waypoints, bBossEmpowered, SpawnIdx++);
-	}
-	for (int32 i = 0; i < RangedCountPerWave; ++i)
-	{
-		SpawnSingleMinion(EMinionType::RangedSupport, Waypoints, bBossEmpowered, SpawnIdx++);
+		PendingSpawnQueue.Add(EMinionType::MeleeInfantry);
 	}
 
 	// Regular siege robot every 3rd wave
 	if (SiegeWaveFrequency > 0 && (WaveCount % SiegeWaveFrequency) == 0)
 	{
-		SpawnSingleMinion(EMinionType::Siege, Waypoints, bBossEmpowered, SpawnIdx++);
+		PendingSpawnQueue.Add(EMinionType::Siege);
 	}
 
 	// Design doc 11.4: Boss buff adds +1 Siege robot per wave
 	if (bBossEmpowered)
 	{
-		SpawnSingleMinion(EMinionType::Siege, Waypoints, true, SpawnIdx++);
+		PendingSpawnQueue.Add(EMinionType::Siege);
+	}
+
+	for (int32 i = 0; i < RangedCountPerWave; ++i)
+	{
+		PendingSpawnQueue.Add(EMinionType::RangedSupport);
 	}
 }
 
@@ -123,10 +150,9 @@ void AMinionSpawner::SpawnSingleMinion(EMinionType Type, const TArray<FVector>& 
 		SpawnClass = SiegeMinionClass;
 	}
 
-	// Slight formation offset so minions don't overlap on spawn
-	const int32 Row = IndexInWave / 3;
-	const int32 Col = (IndexInWave % 3) - 1;
-	const FVector Offset = GetActorForwardVector() * (-Row * 140.f) + GetActorRightVector() * (Col * 130.f);
+	// Small natural lateral jitter as minions march out one by one
+	const float LateralJitter = FMath::FRandRange(-45.f, 45.f);
+	const FVector Offset = GetActorRightVector() * LateralJitter;
 	const FVector SpawnLoc = GetActorLocation() + Offset + FVector(0.f, 0.f, 50.f);
 
 	FActorSpawnParameters Params;

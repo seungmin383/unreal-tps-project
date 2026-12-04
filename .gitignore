@@ -9,5 +9,10 @@
 /.vs/
 /*.sln
 
-# External Fab asset packs (kept locally in Content/Fab)
+# External Fab / Megascans asset packs (kept locally)
 /Content/Fab/
+/Content/Scene_UnfinishedBuilding/
+
+# Local MCP plugin & raw FBX working exports
+/Plugins/
+/Exports/

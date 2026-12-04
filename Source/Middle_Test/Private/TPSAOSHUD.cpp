@@ -1,13 +1,22 @@
 #include "TPSAOSHUD.h"
 
+#include "CentralBoss.h"
+#include "LobbyWidget.h"
 #include "PlayerCombatComp.h"
 #include "PlayerMovementComp.h"
 #include "PlayerStatComp.h"
+#include "ProductionCore.h"
+#include "RobotMinion.h"
 #include "TPSAOSGameState.h"
 #include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
+#include "TurretActor.h"
+#include "Blueprint/UserWidget.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 
 void ATPSAOSHUD::BeginPlay()
 {
@@ -58,6 +67,52 @@ void ATPSAOSHUD::HandleHitMarker(float DamageDealt, bool bIsHeadshot)
 	}
 }
 
+void ATPSAOSHUD::UpdateLobbyUI(EMatchPhase Phase)
+{
+	APlayerController* PC = GetOwningPlayerController();
+	if (PC == nullptr)
+	{
+		return;
+	}
+
+	if (Phase == EMatchPhase::Waiting)
+	{
+		if (LobbyWidget == nullptr)
+		{
+			LobbyWidget = CreateWidget<ULobbyWidget>(PC, ULobbyWidget::StaticClass());
+			if (LobbyWidget != nullptr)
+			{
+				LobbyWidget->AddToViewport(100);
+			}
+		}
+
+		if (!bLobbyInputActive && LobbyWidget != nullptr)
+		{
+			FInputModeUIOnly InputMode;
+			InputMode.SetWidgetToFocus(LobbyWidget->TakeWidget());
+			InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+			PC->SetInputMode(InputMode);
+			PC->bShowMouseCursor = true;
+			bLobbyInputActive = true;
+		}
+	}
+	else
+	{
+		if (LobbyWidget != nullptr)
+		{
+			LobbyWidget->RemoveFromParent();
+			LobbyWidget = nullptr;
+		}
+
+		if (bLobbyInputActive)
+		{
+			PC->SetInputMode(FInputModeGameOnly());
+			PC->bShowMouseCursor = false;
+			bLobbyInputActive = false;
+		}
+	}
+}
+
 void ATPSAOSHUD::DrawHUD()
 {
 	Super::DrawHUD();
@@ -68,6 +123,18 @@ void ATPSAOSHUD::DrawHUD()
 	}
 
 	EnsureDelegatesBound();
+
+	if (ATPSAOSGameState* GSCheck = GetWorld()->GetGameState<ATPSAOSGameState>())
+	{
+		UpdateLobbyUI(GSCheck->MatchPhase);
+		if (GSCheck->MatchPhase == EMatchPhase::Waiting)
+		{
+			return;
+		}
+	}
+
+	// 0) World-space projected overhead Health Bars (Minions on damage, Turrets/Boss/Players/Cores always)
+	DrawWorldHealthBars();
 
 	const float W = Canvas->SizeX;
 	const float H = Canvas->SizeY;
@@ -224,5 +291,275 @@ void ATPSAOSHUD::DrawHUD()
 			AmmoStr = FString::Printf(TEXT("AMMO: %d / %d  [R]"), Combat->GetCurrentAmmo(), Combat->GetMaxAmmo());
 		}
 		DrawText(AmmoStr, Combat->IsReloading() ? FLinearColor::Yellow : FLinearColor(0.85f, 0.95f, 1.f, 1.f), RX + 12.f, RY + 38.f, Font, 1.05f);
+	}
+}
+
+void ATPSAOSHUD::DrawOverheadHealthBar(const FVector& WorldPos, float Ratio, float BarWidth, float BarHeight,
+                                       const FLinearColor& FillColor, const FString& TopLabel,
+                                       int32 SegmentCount, float MaxDrawDist)
+{
+	if (Canvas == nullptr)
+	{
+		return;
+	}
+
+	APlayerController* PC = GetOwningPlayerController();
+	if (PC == nullptr)
+	{
+		return;
+	}
+
+	FVector CamLoc;
+	FRotator CamRot;
+	PC->GetPlayerViewPoint(CamLoc, CamRot);
+
+	const FVector ToTarget = WorldPos - CamLoc;
+	const float DistSq = ToTarget.SizeSquared();
+	if (DistSq > FMath::Square(MaxDrawDist))
+	{
+		return;
+	}
+
+	// Skip targets behind the camera
+	if (FVector::DotProduct(CamRot.Vector(), ToTarget) <= 0.f)
+	{
+		return;
+	}
+
+	const FVector ScreenPos = Canvas->Project(WorldPos);
+	if (ScreenPos.Z <= 0.f)
+	{
+		return;
+	}
+
+	const float Dist = FMath::Sqrt(DistSq);
+	// Perspective distance scaling so distant bars shrink naturally
+	const float RefDist = 1400.f;
+	const float DistScale = FMath::Clamp(RefDist / FMath::Max(Dist, 750.f), 0.38f, 1.15f);
+	const float ScaledW = BarWidth * DistScale;
+	const float ScaledH = FMath::Max(2.f, BarHeight * FMath::Clamp(DistScale, 0.55f, 1.10f));
+
+	const float X = ScreenPos.X - ScaledW * 0.5f;
+	const float Y = ScreenPos.Y - ScaledH * 0.5f;
+	if (X + ScaledW < 0.f || X > Canvas->SizeX || Y + ScaledH < 0.f || Y > Canvas->SizeY)
+	{
+		return;
+	}
+
+	const float ClampedRatio = FMath::Clamp(Ratio, 0.f, 1.f);
+	const float Pad = 1.0f;
+
+	// Outer dark border & inner background
+	DrawRect(FLinearColor(0.02f, 0.02f, 0.04f, 0.90f), X - Pad, Y - Pad, ScaledW + Pad * 2.f, ScaledH + Pad * 2.f);
+	DrawRect(FLinearColor(0.10f, 0.11f, 0.14f, 0.88f), X, Y, ScaledW, ScaledH);
+
+	// HP Fill
+	const float FillW = ScaledW * ClampedRatio;
+	if (FillW > 0.5f)
+	{
+		DrawRect(FillColor, X, Y, FillW, ScaledH);
+		// Subtle top highlight sheen for crisp MOBA bar look
+		DrawRect(FLinearColor(1.f, 1.f, 1.f, 0.16f), X, Y, FillW, FMath::Max(1.f, ScaledH * 0.30f));
+	}
+
+	// Optional segment notch dividers
+	if (SegmentCount > 1 && ScaledW >= 36.f)
+	{
+		const FLinearColor DivCol(0.02f, 0.02f, 0.04f, 0.65f);
+		for (int32 i = 1; i < SegmentCount; ++i)
+		{
+			const float SegX = X + (ScaledW * static_cast<float>(i) / static_cast<float>(SegmentCount));
+			DrawLine(SegX, Y, SegX, Y + ScaledH, DivCol, 1.f);
+		}
+	}
+
+	// Optional centered label above the bar (scales with distance, hides if very far)
+	if (!TopLabel.IsEmpty() && DistScale >= 0.48f)
+	{
+		UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+		const float TextScale = FMath::Clamp(DistScale, 0.65f, 1.0f);
+		float TextW = 0.f;
+		float TextH = 0.f;
+		GetTextSize(TopLabel, TextW, TextH, Font, TextScale);
+		const float TX = ScreenPos.X - TextW * 0.5f;
+		const float TY = Y - TextH - 3.f;
+		DrawText(TopLabel, FLinearColor(0.f, 0.f, 0.f, 0.85f), TX + 1.f, TY + 1.f, Font, TextScale);
+		DrawText(TopLabel, FLinearColor::White, TX, TY, Font, TextScale);
+	}
+}
+
+void ATPSAOSHUD::DrawWorldHealthBars()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return;
+	}
+
+	APawn* LocalPawn = GetOwningPawn();
+	const ETeamType LocalTeam = (LocalPawn != nullptr) ? TPSAOSTeamUtils::GetActorTeam(LocalPawn) : ETeamType::Blue;
+
+	const FLinearColor FriendlyColor(0.16f, 0.76f, 1.0f, 0.96f);
+	const FLinearColor FriendlyPlayerColor(0.18f, 0.90f, 0.38f, 0.96f);
+	const FLinearColor EnemyColor(0.95f, 0.20f, 0.18f, 0.96f);
+	const FLinearColor BossColor(1.0f, 0.52f, 0.08f, 0.98f);
+	const FLinearColor ImmuneColor(0.62f, 0.66f, 0.72f, 0.92f);
+
+	// 1) Minions: ONLY show overhead bar when damaged (CurrentHP < MaxHP)
+	for (TActorIterator<ARobotMinion> It(World); It; ++It)
+	{
+		ARobotMinion* Minion = *It;
+		if (Minion == nullptr || !TPSAOSTeamUtils::IsActorAlive(Minion))
+		{
+			continue;
+		}
+		const float MaxHP = Minion->GetMaxHP();
+		const float CurHP = Minion->GetCurrentHP();
+		if (MaxHP <= 0.f || CurHP >= MaxHP - 0.1f)
+		{
+			continue;
+		}
+
+		const bool bIsSiege = (Minion->GetMinionType() == EMinionType::Siege);
+		const float HeadZ = bIsSiege ? 235.f : ((Minion->GetMinionType() == EMinionType::RangedSupport) ? 145.f : 165.f);
+		const FVector BarPos = Minion->GetActorLocation() + FVector(0.f, 0.f, HeadZ);
+		const bool bFriendly = (TPSAOSTeamUtils::GetActorTeam(Minion) == LocalTeam);
+		DrawOverheadHealthBar(
+			BarPos,
+			CurHP / MaxHP,
+			bIsSiege ? 78.f : 56.f,
+			bIsSiege ? 4.5f : 3.5f,
+			bFriendly ? FriendlyColor : EnemyColor,
+			TEXT(""),
+			bIsSiege ? 4 : 0,
+			4500.f
+		);
+	}
+
+	// 2) Turrets: ALWAYS visible while alive
+	for (TActorIterator<ATurretActor> It(World); It; ++It)
+	{
+		ATurretActor* Turret = *It;
+		if (Turret == nullptr || Turret->IsDestroyed())
+		{
+			continue;
+		}
+		const float MaxHP = Turret->GetMaxHP();
+		if (MaxHP <= 0.f)
+		{
+			continue;
+		}
+		const bool bFriendly = (Turret->Team == LocalTeam);
+		float TopZ = Turret->GetActorLocation().Z + 560.f;
+		if (Turret->TurretHeadMesh != nullptr)
+		{
+			TopZ = Turret->TurretHeadMesh->Bounds.Origin.Z + Turret->TurretHeadMesh->Bounds.BoxExtent.Z + 55.f;
+		}
+		const FVector BarPos(Turret->GetActorLocation().X, Turret->GetActorLocation().Y, TopZ);
+		const FString Label = FString::Printf(TEXT("TURRET  %.0f/%.0f"), Turret->GetCurrentHP(), MaxHP);
+		DrawOverheadHealthBar(
+			BarPos,
+			Turret->GetCurrentHP() / MaxHP,
+			128.f,
+			6.f,
+			bFriendly ? FriendlyColor : EnemyColor,
+			Label,
+			4,
+			9000.f
+		);
+	}
+
+	// 3) Production Cores: ALWAYS visible while alive
+	for (TActorIterator<AProductionCore> It(World); It; ++It)
+	{
+		AProductionCore* Core = *It;
+		if (Core == nullptr || Core->IsDestroyed())
+		{
+			continue;
+		}
+		const bool bFriendly = (Core->Team == LocalTeam);
+		const FBox CoreBounds = Core->GetComponentsBoundingBox(false);
+		const float CoreTopZ = CoreBounds.IsValid ? (CoreBounds.Max.Z + 65.f) : (Core->GetActorLocation().Z + 380.f);
+		const FVector BarPos(Core->GetActorLocation().X, Core->GetActorLocation().Y, CoreTopZ);
+		const FString CoreLabel = Core->IsImmune()
+			? TEXT("CORE [IMMUNE]")
+			: FString::Printf(TEXT("CORE  %.0f/%.0f"), Core->GetCurrentHP(), Core->GetMaxHP());
+		DrawOverheadHealthBar(
+			BarPos,
+			Core->GetHealthRatio(),
+			140.f,
+			6.f,
+			Core->IsImmune() ? ImmuneColor : (bFriendly ? FriendlyColor : EnemyColor),
+			CoreLabel,
+			6,
+			10000.f
+		);
+	}
+
+	// 4) Central Boss (SIEGE-01 : TITAN): ALWAYS visible while alive
+	for (TActorIterator<ACentralBoss> It(World); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss == nullptr || !TPSAOSTeamUtils::IsActorAlive(Boss))
+		{
+			continue;
+		}
+		const float MaxHP = Boss->GetMaxHP();
+		if (MaxHP <= 0.f)
+		{
+			continue;
+		}
+		const FBox BossBounds = Boss->GetComponentsBoundingBox(false);
+		const float BossTopZ = BossBounds.IsValid ? (BossBounds.Max.Z + 60.f) : (Boss->GetActorLocation().Z + 520.f);
+		const FVector BarPos(Boss->GetActorLocation().X, Boss->GetActorLocation().Y, BossTopZ);
+		const FString BossLabel = Boss->IsBossActive()
+			? FString::Printf(TEXT("SIEGE-01 : TITAN  %.0f/%.0f"), Boss->GetCurrentHP(), MaxHP)
+			: TEXT("SIEGE-01 : TITAN [STANDBY]");
+		DrawOverheadHealthBar(
+			BarPos,
+			Boss->GetCurrentHP() / MaxHP,
+			172.f,
+			7.f,
+			BossColor,
+			BossLabel,
+			6,
+			10000.f
+		);
+	}
+
+	// 5) Players & AI Player Bots: ALWAYS visible on all other players/bots
+	for (TActorIterator<ATPS_Player> It(World); It; ++It)
+	{
+		ATPS_Player* OtherPlayer = *It;
+		if (OtherPlayer == nullptr || OtherPlayer == LocalPawn || !TPSAOSTeamUtils::IsActorAlive(OtherPlayer))
+		{
+			continue;
+		}
+		UPlayerStatComp* Stat = OtherPlayer->playerStatComponent;
+		if (Stat == nullptr || Stat->GetMaxHP() <= 0.f)
+		{
+			continue;
+		}
+		const bool bFriendly = (TPSAOSTeamUtils::GetActorTeam(OtherPlayer) == LocalTeam);
+		FString NameStr = TEXT("PLAYER");
+		if (const APlayerState* PS = OtherPlayer->GetPlayerState())
+		{
+			if (!PS->GetPlayerName().IsEmpty())
+			{
+				NameStr = PS->GetPlayerName();
+			}
+		}
+		const FString PlayerLabel = FString::Printf(TEXT("Lv.%d  %s"), Stat->GetLevel(), *NameStr);
+		const FVector BarPos = OtherPlayer->GetActorLocation() + FVector(0.f, 0.f, 128.f);
+		DrawOverheadHealthBar(
+			BarPos,
+			Stat->GetHealthRatio(),
+			92.f,
+			5.f,
+			bFriendly ? FriendlyPlayerColor : EnemyColor,
+			PlayerLabel,
+			4,
+			7500.f
+		);
 	}
 }

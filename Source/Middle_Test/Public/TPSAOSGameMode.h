@@ -26,10 +26,23 @@ public:
 
 	/** Match config */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
+	bool bStartInLobby = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
 	float PrepareDuration = 5.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
 	float MatchTimeLimit = 720.f; // 12 minutes
+
+	/** Bot backfill when human matchmaking takes too long */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Bots")
+	bool bEnableBotBackfill = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Bots")
+	int32 TargetPlayersPerTeam = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Bots")
+	float BotBackfillWaitSeconds = 10.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
 	float MinionXPShareRadius = 2500.f; // 25m
@@ -62,6 +75,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Match")
 	void StartMatchFlow();
 
+	/** Lobby actions: Find Match (with bot backfill on timeout) vs Practice (instant start) */
+	UFUNCTION(BlueprintCallable, Category = "Match|Lobby")
+	void StartMatchmaking();
+
+	UFUNCTION(BlueprintCallable, Category = "Match|Lobby")
+	void CancelMatchmaking();
+
+	UFUNCTION(BlueprintCallable, Category = "Match|Lobby")
+	void StartPracticeMatch();
+
+	/** Spawns AI player bots to fill any empty Blue/Red team slots up to TargetPlayersPerTeam */
+	UFUNCTION(BlueprintCallable, Category = "Match|Bots")
+	void FillEmptySlotsWithBots();
+
 	void NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* KillerController);
 	void NotifyTurretDestroyed(ATurretActor* DestroyedTurret);
 	void NotifyCoreDestroyed(AProductionCore* DestroyedCore);
@@ -81,12 +108,15 @@ protected:
 	FTransform FindTeamSpawnTransform(ETeamType Team) const;
 	void UpdateCoreRatiosInGameState();
 	ETeamType AssignBalancedTeam() const;
+	ATPS_Player* SpawnBotForTeam(ETeamType Team, int32 LaneIndex, int32 BotSerial);
 	void SpawnDefaultTestArenaIfNeeded();
 	bool TryFindGround(const FVector& TargetXY, float FallbackZ, FVector& OutImpactPoint) const;
 	FVector SnapToGround(const FVector& TargetXY, float FallbackZ, float VerticalOffset) const;
 
 protected:
 	float PrepareTimer = 0.f;
+	float BotBackfillTimer = 0.f;
+	bool bBotBackfillDone = false;
 	int32 BlueTeamCount = 0;
 	int32 RedTeamCount = 0;
 

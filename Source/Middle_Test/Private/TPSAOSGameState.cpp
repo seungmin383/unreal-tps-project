@@ -21,6 +21,10 @@ void ATPSAOSGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(ATPSAOSGameState, BlueWaveBuffRemaining);
 	DOREPLIFETIME(ATPSAOSGameState, RedWaveBuffRemaining);
 	DOREPLIFETIME(ATPSAOSGameState, bIsBossActive);
+	DOREPLIFETIME(ATPSAOSGameState, bIsMatchmaking);
+	DOREPLIFETIME(ATPSAOSGameState, MatchmakingElapsedTime);
+	DOREPLIFETIME(ATPSAOSGameState, MatchmakingTimeout);
+	DOREPLIFETIME(ATPSAOSGameState, bIsPracticeMode);
 }
 
 void ATPSAOSGameState::Multicast_BroadcastAnnouncement_Implementation(const FText& Message)

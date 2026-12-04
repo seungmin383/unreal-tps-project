@@ -8,6 +8,7 @@
 #include "TPSAOSGameState.h"
 #include "TPSAOSHUD.h"
 #include "TPSAOSPlayerState.h"
+#include "TPSBotAIController.h"
 #include "TPS_Player.h"
 #include "TurretActor.h"
 #include "EngineUtils.h"
@@ -45,8 +46,20 @@ void ATPSAOSGameMode::BeginPlay()
 	if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
 	{
 		GS->MatchTimeLimit = MatchTimeLimit;
+		GS->MatchmakingTimeout = BotBackfillWaitSeconds;
+		if (bStartInLobby)
+		{
+			GS->MatchPhase = EMatchPhase::Waiting;
+			GS->bIsMatchmaking = false;
+			GS->MatchmakingElapsedTime = 0.f;
+			GS->bIsPracticeMode = false;
+		}
 	}
-	StartMatchFlow();
+
+	if (!bStartInLobby)
+	{
+		StartMatchFlow();
+	}
 }
 
 void ATPSAOSGameMode::PostLogin(APlayerController* NewPlayer)
@@ -98,9 +111,169 @@ void ATPSAOSGameMode::StartMatchFlow()
 	}
 
 	PrepareTimer = PrepareDuration;
+	BotBackfillTimer = 0.f;
+	bBotBackfillDone = false;
 	GS->MatchPhase = EMatchPhase::Preparing;
 	GS->MatchElapsedTime = 0.f;
 	GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Match Preparing...")));
+}
+
+void ATPSAOSGameMode::StartMatchmaking()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr || GS->MatchPhase != EMatchPhase::Waiting)
+	{
+		return;
+	}
+
+	GS->bIsPracticeMode = false;
+	GS->bIsMatchmaking = true;
+	GS->MatchmakingElapsedTime = 0.f;
+	GS->MatchmakingTimeout = BotBackfillWaitSeconds;
+	bBotBackfillDone = false;
+	BotBackfillTimer = 0.f;
+}
+
+void ATPSAOSGameMode::CancelMatchmaking()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr || GS->MatchPhase != EMatchPhase::Waiting)
+	{
+		return;
+	}
+
+	GS->bIsMatchmaking = false;
+	GS->MatchmakingElapsedTime = 0.f;
+}
+
+void ATPSAOSGameMode::StartPracticeMatch()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr || GS->MatchPhase != EMatchPhase::Waiting)
+	{
+		return;
+	}
+
+	GS->bIsPracticeMode = true;
+	GS->bIsMatchmaking = false;
+	GS->MatchmakingElapsedTime = 0.f;
+	bBotBackfillDone = true;
+	GS->MatchPhase = EMatchPhase::InProgress;
+	GS->MatchElapsedTime = 0.f;
+	GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Practice Match Started!")));
+}
+
+void ATPSAOSGameMode::FillEmptySlotsWithBots()
+{
+	if (!HasAuthority() || GetWorld() == nullptr)
+	{
+		return;
+	}
+
+	bBotBackfillDone = true;
+	int32 SpawnedCount = 0;
+	int32 BotSerial = 1;
+
+	while (BlueTeamCount < TargetPlayersPerTeam)
+	{
+		const int32 LaneIdx = BlueTeamCount % 2;
+		if (SpawnBotForTeam(ETeamType::Blue, LaneIdx, BotSerial++) != nullptr)
+		{
+			BlueTeamCount++;
+			SpawnedCount++;
+		}
+		else
+		{
+			break;
+		}
+	}
+
+	while (RedTeamCount < TargetPlayersPerTeam)
+	{
+		const int32 LaneIdx = RedTeamCount % 2;
+		if (SpawnBotForTeam(ETeamType::Red, LaneIdx, BotSerial++) != nullptr)
+		{
+			RedTeamCount++;
+			SpawnedCount++;
+		}
+		else
+		{
+			break;
+		}
+	}
+
+	if (SpawnedCount > 0)
+	{
+		if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
+		{
+			GS->Multicast_BroadcastAnnouncement(FText::FromString(
+				FString::Printf(TEXT("Matchmaking Timeout: %d AI Bot(s) Joined!"), SpawnedCount)));
+		}
+	}
+}
+
+ATPS_Player* ATPSAOSGameMode::SpawnBotForTeam(ETeamType Team, int32 LaneIndex, int32 BotSerial)
+{
+	if (GetWorld() == nullptr)
+	{
+		return nullptr;
+	}
+
+	FTransform SpawnTM = FindTeamSpawnTransform(Team);
+	const float OffsetX = (BotSerial % 2 == 0) ? 180.f : -180.f;
+	const float OffsetY = ((BotSerial / 2) % 2 == 0) ? 180.f : -180.f;
+	SpawnTM.AddToTranslation(FVector(OffsetX, OffsetY, 0.f));
+
+	UClass* PawnClassToSpawn = (DefaultPawnClass != nullptr) ? DefaultPawnClass.Get() : ATPS_Player::StaticClass();
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+	ATPS_Player* BotPawn = GetWorld()->SpawnActor<ATPS_Player>(PawnClassToSpawn, SpawnTM, SpawnParams);
+	if (BotPawn == nullptr)
+	{
+		return nullptr;
+	}
+
+	// Ensure bot is controlled by ATPSBotAIController
+	if (AController* ExistingCtrl = BotPawn->GetController())
+	{
+		ExistingCtrl->UnPossess();
+		if (ExistingCtrl->IsA<AAIController>())
+		{
+			ExistingCtrl->Destroy();
+		}
+	}
+
+	ATPSBotAIController* BotCtrl = GetWorld()->SpawnActor<ATPSBotAIController>(
+		ATPSBotAIController::StaticClass(), SpawnTM.GetLocation(), SpawnTM.GetRotation().Rotator(), SpawnParams);
+	if (BotCtrl != nullptr)
+	{
+		const FString BotName = FString::Printf(TEXT("BOT_%s_%d"),
+			(Team == ETeamType::Blue) ? TEXT("Blue") : TEXT("Red"), BotSerial);
+		BotCtrl->Possess(BotPawn);
+		BotCtrl->InitBotProfile(Team, LaneIndex, BotName);
+	}
+	else
+	{
+		BotPawn->SetTeam(Team);
+	}
+
+	return BotPawn;
 }
 
 void ATPSAOSGameMode::Tick(float DeltaTime)
@@ -113,8 +286,48 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 		return;
 	}
 
+	if (GS->MatchPhase == EMatchPhase::Waiting)
+	{
+		if (GS->bIsMatchmaking)
+		{
+			GS->MatchmakingElapsedTime += DeltaTime;
+			const int32 TotalTargetPlayers = TargetPlayersPerTeam * 2;
+			const int32 CurrentTotalPlayers = BlueTeamCount + RedTeamCount;
+
+			if (CurrentTotalPlayers >= TotalTargetPlayers)
+			{
+				GS->bIsMatchmaking = false;
+				bBotBackfillDone = true;
+				GS->MatchPhase = EMatchPhase::InProgress;
+				GS->MatchElapsedTime = 0.f;
+				GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Match Found! Battle Started!")));
+			}
+			else if (GS->MatchmakingElapsedTime >= BotBackfillWaitSeconds)
+			{
+				GS->bIsMatchmaking = false;
+				if (bEnableBotBackfill && !bBotBackfillDone)
+				{
+					FillEmptySlotsWithBots();
+				}
+				GS->MatchPhase = EMatchPhase::InProgress;
+				GS->MatchElapsedTime = 0.f;
+				GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Match Started! (AI Bots Joined)")));
+			}
+		}
+		return;
+	}
+
 	if (GS->MatchPhase == EMatchPhase::Preparing)
 	{
+		if (bEnableBotBackfill && !bBotBackfillDone)
+		{
+			BotBackfillTimer += DeltaTime;
+			if (BotBackfillTimer >= BotBackfillWaitSeconds)
+			{
+				FillEmptySlotsWithBots();
+			}
+		}
+
 		PrepareTimer -= DeltaTime;
 		if (PrepareTimer <= 0.f)
 		{
@@ -127,6 +340,15 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 	if (GS->MatchPhase != EMatchPhase::InProgress)
 	{
 		return;
+	}
+
+	if (bEnableBotBackfill && !bBotBackfillDone)
+	{
+		BotBackfillTimer += DeltaTime;
+		if (BotBackfillTimer >= BotBackfillWaitSeconds)
+		{
+			FillEmptySlotsWithBots();
+		}
 	}
 
 	GS->MatchElapsedTime += DeltaTime;
@@ -148,17 +370,14 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 		}
 	}
 
-	// Update respawn countdowns on PlayerStates
-	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	// Update respawn countdowns on all PlayerStates (humans and AI bots)
+	for (APlayerState* BasePS : GS->PlayerArray)
 	{
-		if (APlayerController* PC = It->Get())
+		if (ATPSAOSPlayerState* PS = Cast<ATPSAOSPlayerState>(BasePS))
 		{
-			if (ATPSAOSPlayerState* PS = PC->GetPlayerState<ATPSAOSPlayerState>())
+			if (PS->RespawnTimeRemaining > 0.f)
 			{
-				if (PS->RespawnTimeRemaining > 0.f)
-				{
-					PS->RespawnTimeRemaining = FMath::Max(0.f, PS->RespawnTimeRemaining - DeltaTime);
-				}
+				PS->RespawnTimeRemaining = FMath::Max(0.f, PS->RespawnTimeRemaining - DeltaTime);
 			}
 		}
 	}

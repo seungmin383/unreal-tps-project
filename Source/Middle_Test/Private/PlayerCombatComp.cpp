@@ -133,6 +133,36 @@ void UPlayerCombatComp::FireOnce()
 	}
 }
 
+void UPlayerCombatComp::FireAtDirection(const FVector& TraceStart, const FVector& TraceDir)
+{
+	if (OwnerCharacter == nullptr || GetWorld() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+	if (OwnerStatComp != nullptr && OwnerStatComp->IsDead())
+	{
+		return;
+	}
+	if (bIsReloading)
+	{
+		return;
+	}
+
+	const FWeaponData Weapon = GetActiveWeaponData();
+	if (!Weapon.bIsMelee && GetCurrentAmmo() <= 0)
+	{
+		StartReload();
+		return;
+	}
+
+	if (OwnerMoveComp != nullptr)
+	{
+		OwnerMoveComp->NotifyFired();
+	}
+
+	Server_PerformFire_Implementation(TraceStart, TraceDir.GetSafeNormal());
+}
+
 void UPlayerCombatComp::Server_PerformFire_Implementation(FVector_NetQuantize TraceStart, FVector_NetQuantizeNormal TraceDir)
 {
 	if (OwnerCharacter == nullptr || GetWorld() == nullptr)

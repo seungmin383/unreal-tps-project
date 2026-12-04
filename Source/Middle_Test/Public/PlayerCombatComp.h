@@ -62,6 +62,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void StopFire();
 
+	/** AI/Bot firing helper: fires active weapon from explicit world eye position and aim direction */
+	UFUNCTION(BlueprintCallable, Category = "Combat")
+	void FireAtDirection(const FVector& TraceStart, const FVector& TraceDir);
+
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void StartReload();
 

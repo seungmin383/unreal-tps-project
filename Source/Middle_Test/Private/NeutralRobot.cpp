@@ -26,6 +26,13 @@ ANeutralRobot::ANeutralRobot()
 		GetMesh()->SetSkeletalMesh(DefaultSkMesh.Object);
 		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
 		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+		GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	}
+
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	}
 
 	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));

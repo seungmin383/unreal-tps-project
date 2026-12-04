@@ -7,6 +7,10 @@
 #include "RobotMinion.generated.h"
 
 class UTextRenderComponent;
+class UAnimSequence;
+class UMaterialInstanceDynamic;
+class UParticleSystem;
+class USoundBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnMinionHealthChanged, float, CurrentHP, float, MaxHP);
 
@@ -50,11 +54,42 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UTextRenderComponent* StatusText = nullptr;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Minion")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_VisualProfile, Category = "Minion")
 	ETeamType Team = ETeamType::Blue;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Minion")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_VisualProfile, Category = "Minion")
 	EMinionType MinionType = EMinionType::MeleeInfantry;
+
+	/** Skeletal meshes per minion type (Tripo3D UE5 Mannequin rigged assets) */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	USkeletalMesh* MeleeMesh = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	USkeletalMesh* RangedMesh = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	USkeletalMesh* SiegeMesh = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UAnimSequence* IdleAnim = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UAnimSequence* WalkAnim = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UAnimSequence* MeleeAttackAnim = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UAnimSequence* RangedAttackAnim = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UAnimSequence* DeathAnim = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	UParticleSystem* DeathExplosionEffect = nullptr;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
+	USoundBase* DeathExplosionSound = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Minion|Stats")
 	float MaxHP = 120.f;
@@ -92,9 +127,22 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnAttackVisual(FVector_NetQuantize TargetLoc);
 
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_OnDeathCollapse();
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_OnDeathExplosion();
+
+	void TriggerDeathExplosion();
+
 	UFUNCTION()
 	void OnRep_Health();
 
+	UFUNCTION()
+	void OnRep_VisualProfile();
+
+	void ApplyMinionVisuals();
+	void UpdateAnimationState(float DeltaTime);
 	void UpdateStatusText();
 
 protected:
@@ -104,8 +152,19 @@ protected:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Minion")
 	bool bIsDead = false;
 
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Minion")
+	UPROPERTY(ReplicatedUsing = OnRep_VisualProfile, BlueprintReadOnly, Category = "Minion")
 	bool bIsBossEmpowered = false;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* TeamMID = nullptr;
+
+	bool bPlayingWalkAnim = false;
+	bool bVisualsInitialized = false;
+	float AttackAnimLockUntil = 0.f;
+	float PrevActorYaw = 0.f;
+	float CurrentTurnBank = 0.f;
+	bool bPrevYawInitialized = false;
+	FTimerHandle DeathExplosionTimerHandle;
 
 	TArray<FVector> LaneWaypoints;
 	int32 CurrentWaypointIndex = 0;

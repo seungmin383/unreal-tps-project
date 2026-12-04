@@ -3,10 +3,12 @@
 #include "RobotMinion.h"
 #include "TPSAOSGameMode.h"
 #include "TPS_Player.h"
+#include "Components/DecalComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -18,18 +20,107 @@ ATurretActor::ATurretActor()
 	TurretMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurretMesh"));
 	RootComponent = TurretMesh;
 
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderAsset(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	if (CylinderAsset.Succeeded())
+	TurretYawMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurretYawMesh"));
+	TurretYawMesh->SetupAttachment(TurretMesh);
+	TurretYawMesh->SetRelativeLocation(FVector(-0.0184f, 0.f, 0.2789f));
+
+	TurretHeadMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurretHeadMesh"));
+	TurretHeadMesh->SetupAttachment(TurretYawMesh);
+	TurretHeadMesh->SetRelativeLocation(FVector(0.f, 0.f, 0.2711f));
+
+	TurretBarrelMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurretBarrelMesh"));
+	TurretBarrelMesh->SetupAttachment(TurretHeadMesh);
+	TurretBarrelMesh->SetRelativeLocation(FVector::ZeroVector);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> BaseAsset(TEXT("/Game/Asset/Turret/Parts/SM_Turret_Base.SM_Turret_Base"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> YawAsset(TEXT("/Game/Asset/Turret/Parts/SM_Turret_YawRing.SM_Turret_YawRing"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> HeadAsset(TEXT("/Game/Asset/Turret/Parts/SM_Turret_Head.SM_Turret_Head"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> BarrelAsset(TEXT("/Game/Asset/Turret/Parts/SM_Turret_Barrel.SM_Turret_Barrel"));
+
+	if (BaseAsset.Succeeded() && YawAsset.Succeeded() && HeadAsset.Succeeded() && BarrelAsset.Succeeded())
 	{
-		TurretMesh->SetStaticMesh(CylinderAsset.Object);
-		TurretMesh->SetWorldScale3D(FVector(1.3f, 1.3f, 3.0f));
+		TurretMesh->SetStaticMesh(BaseAsset.Object);
+		TurretMesh->SetWorldScale3D(FVector(840.f, 840.f, 840.f));
+		TurretYawMesh->SetStaticMesh(YawAsset.Object);
+		TurretHeadMesh->SetStaticMesh(HeadAsset.Object);
+		TurretBarrelMesh->SetStaticMesh(BarrelAsset.Object);
 	}
+	else
+	{
+		static ConstructorHelpers::FObjectFinder<UStaticMesh> TurretAsset(TEXT("/Game/Asset/Turret/SM_SciFi_Turret.SM_SciFi_Turret"));
+		if (TurretAsset.Succeeded())
+		{
+			TurretMesh->SetStaticMesh(TurretAsset.Object);
+			TurretMesh->SetWorldScale3D(FVector(840.f, 840.f, 840.f));
+		}
+		else
+		{
+			static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderAsset(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+			if (CylinderAsset.Succeeded())
+			{
+				TurretMesh->SetStaticMesh(CylinderAsset.Object);
+				TurretMesh->SetWorldScale3D(FVector(1.3f, 1.3f, 3.0f));
+			}
+		}
+	}
+
+	if (TurretMesh != nullptr) TurretMesh->SetReceivesDecals(false);
+	if (TurretYawMesh != nullptr) TurretYawMesh->SetReceivesDecals(false);
+	if (TurretHeadMesh != nullptr) TurretHeadMesh->SetReceivesDecals(false);
+	if (TurretBarrelMesh != nullptr) TurretBarrelMesh->SetReceivesDecals(false);
 
 	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
 	StatusText->SetupAttachment(RootComponent);
-	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 80.f));
+	StatusText->SetUsingAbsoluteScale(true);
+	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 1.15f));
 	StatusText->SetHorizontalAlignment(EHTA_Center);
-	StatusText->SetWorldSize(36.f);
+	StatusText->SetWorldSize(42.f);
+
+	RangeIndicatorDecal = CreateDefaultSubobject<UDecalComponent>(TEXT("RangeIndicatorDecal"));
+	RangeIndicatorDecal->SetupAttachment(RootComponent);
+	RangeIndicatorDecal->SetUsingAbsoluteScale(true);
+	RangeIndicatorDecal->SetRelativeLocation(FVector::ZeroVector);
+	RangeIndicatorDecal->SetRelativeRotation(FRotator(-90.f, 0.f, 0.f));
+	RangeIndicatorDecal->DecalSize = FVector(400.f, AttackRange, AttackRange);
+
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RangeMatAsset(
+		TEXT("/Game/Asset/Turret/M_TurretRangeIndicator.M_TurretRangeIndicator"));
+	if (RangeMatAsset.Succeeded())
+	{
+		RangeIndicatorMaterial = RangeMatAsset.Object;
+		RangeIndicatorDecal->SetDecalMaterial(RangeIndicatorMaterial);
+	}
+
+	// Out-of-range hexagonal energy shield dome (hidden until attacked from outside AttackRange)
+	OutOfRangeShieldMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("OutOfRangeShieldMesh"));
+	OutOfRangeShieldMesh->SetupAttachment(RootComponent);
+	OutOfRangeShieldMesh->SetRelativeLocation(FVector(0.f, 0.f, 300.f));
+	OutOfRangeShieldMesh->SetRelativeScale3D(FVector(10.5f, 10.5f, 10.5f));
+	OutOfRangeShieldMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	OutOfRangeShieldMesh->SetCastShadow(false);
+	OutOfRangeShieldMesh->SetReceivesDecals(false);
+	OutOfRangeShieldMesh->SetVisibility(false);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ShieldSphereAsset(
+		TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (ShieldSphereAsset.Succeeded())
+	{
+		OutOfRangeShieldMesh->SetStaticMesh(ShieldSphereAsset.Object);
+	}
+
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShieldMatAsset(
+		TEXT("/Game/Asset/Turret/M_TurretHexShield.M_TurretHexShield"));
+	if (ShieldMatAsset.Succeeded())
+	{
+		ShieldMaterial = ShieldMatAsset.Object;
+		OutOfRangeShieldMesh->SetMaterial(0, ShieldMaterial);
+	}
+}
+
+void ATurretActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	UpdateRangeIndicator();
 }
 
 void ATurretActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -49,26 +140,142 @@ void ATurretActor::BeginPlay()
 		CurrentHP = MaxHP;
 		bIsDestroyed = false;
 	}
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
+	if (OutOfRangeShieldMesh != nullptr)
+	{
+		OutOfRangeShieldMesh->SetVisibility(false);
+	}
+	ShieldVisualAlpha = 0.f;
 	UpdateStatusText();
+	UpdateRangeIndicator();
 }
 
 void ATurretActor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (!HasAuthority() || bIsDestroyed)
+	if (bIsDestroyed)
+	{
+		return;
+	}
+
+	// Smoothly fade out the hexagonal out-of-range shield dome after blocking a hit
+	if (ShieldVisualAlpha > 0.f)
+	{
+		ShieldVisualAlpha = FMath::Max(0.f, ShieldVisualAlpha - DeltaTime * 0.75f);
+		if (ShieldMID != nullptr)
+		{
+			ShieldMID->SetScalarParameterValue(TEXT("ShieldOpacity"), ShieldVisualAlpha);
+		}
+		if (ShieldVisualAlpha <= 0.01f && OutOfRangeShieldMesh != nullptr)
+		{
+			OutOfRangeShieldMesh->SetVisibility(false);
+		}
+	}
+
+	// Update range indicator: soft opacity + enemy turrets only appear when local player approaches range
+	if (bShowRangeIndicator && RangeIndicatorDecal != nullptr && GetWorld() != nullptr)
+	{
+		bool bEnemyPlayerInRange = false;
+		const float RangeSq = FMath::Square(AttackRange);
+		const FVector MyLoc = GetActorLocation();
+		for (TActorIterator<ATPS_Player> It(GetWorld()); It; ++It)
+		{
+			ATPS_Player* Player = *It;
+			if (Player != nullptr && TPSAOSTeamUtils::IsActorAlive(Player) && TPSAOSTeamUtils::AreEnemies(this, Player))
+			{
+				if (FVector::DistSquared(MyLoc, Player->GetActorLocation()) <= RangeSq)
+				{
+					bEnemyPlayerInRange = true;
+					break;
+				}
+			}
+		}
+
+		if (bAlertRangeVisual != bEnemyPlayerInRange)
+		{
+			bAlertRangeVisual = bEnemyPlayerInRange;
+			UpdateRangeIndicator();
+		}
+
+		// Determine proximity fade for enemy turret relative to local player
+		APawn* LocalPawn = nullptr;
+		if (APlayerController* LocalPC = GetWorld()->GetFirstPlayerController())
+		{
+			LocalPawn = LocalPC->GetPawn();
+		}
+
+		const bool bIsEnemyToLocal = (LocalPawn != nullptr) && TPSAOSTeamUtils::AreEnemies(this, LocalPawn);
+		if (bIsEnemyToLocal)
+		{
+			constexpr float RevealBuffer = 900.f; // Start fading in ~9m outside turret range
+			const float Dist2D = FVector::Dist2D(MyLoc, LocalPawn->GetActorLocation());
+			const float MaxRevealDist = AttackRange + RevealBuffer;
+
+			if (Dist2D >= MaxRevealDist)
+			{
+				if (RangeIndicatorDecal->IsVisible())
+				{
+					RangeIndicatorDecal->SetVisibility(false);
+				}
+			}
+			else
+			{
+				if (!RangeIndicatorDecal->IsVisible())
+				{
+					RangeIndicatorDecal->SetVisibility(true);
+				}
+				if (RangeIndicatorMID != nullptr)
+				{
+					float TargetOpacity = 0.24f;
+					if (Dist2D > AttackRange)
+					{
+						const float FadeAlpha = FMath::Clamp(1.0f - (Dist2D - AttackRange) / RevealBuffer, 0.0f, 1.0f);
+						TargetOpacity = 0.24f * FadeAlpha;
+					}
+					else if (bAlertRangeVisual)
+					{
+						TargetOpacity = 0.28f + 0.12f * (0.5f + 0.5f * FMath::Sin(GetWorld()->GetTimeSeconds() * 6.0f));
+					}
+					RangeIndicatorMID->SetScalarParameterValue(TEXT("OpacityScale"), TargetOpacity);
+				}
+			}
+		}
+		else
+		{
+			// Friendly turret: always visible with balanced, clear opacity
+			if (!RangeIndicatorDecal->IsVisible())
+			{
+				RangeIndicatorDecal->SetVisibility(true);
+			}
+			if (RangeIndicatorMID != nullptr)
+			{
+				const float FriendlyOpacity = bAlertRangeVisual
+					? (0.26f + 0.10f * (0.5f + 0.5f * FMath::Sin(GetWorld()->GetTimeSeconds() * 6.0f)))
+					: 0.18f;
+				RangeIndicatorMID->SetScalarParameterValue(TEXT("OpacityScale"), FriendlyOpacity);
+			}
+		}
+	}
+
+	// Aim turret head (Yaw + Pitch) toward best target and update barrel recoil smoothly
+	AActor* BestTarget = FindBestTarget();
+	UpdateAimAndRecoil(DeltaTime, BestTarget);
+
+	if (!HasAuthority())
 	{
 		return;
 	}
 
 	AttackCooldown -= DeltaTime;
-	if (AttackCooldown <= 0.f)
+	if (AttackCooldown <= 0.f && BestTarget != nullptr)
 	{
-		if (AActor* Target = FindBestTarget())
-		{
-			PerformAttack(Target);
-			AttackCooldown = AttackInterval;
-		}
+		PerformAttack(BestTarget);
+		AttackCooldown = AttackInterval;
 	}
 }
 
@@ -159,7 +366,90 @@ void ATurretActor::PerformAttack(AActor* Target)
 
 void ATurretActor::Multicast_OnAttackVisual_Implementation(FVector_NetQuantize TargetLocation)
 {
-	// Hook for Blueprint/VFX laser or muzzle tracer
+	TriggerBarrelRecoil();
+}
+
+void ATurretActor::Multicast_TriggerOutOfRangeShield_Implementation()
+{
+	if (bIsDestroyed || OutOfRangeShieldMesh == nullptr)
+	{
+		return;
+	}
+
+	if (ShieldMID == nullptr && ShieldMaterial != nullptr)
+	{
+		ShieldMID = UMaterialInstanceDynamic::Create(ShieldMaterial, this);
+		if (ShieldMID != nullptr)
+		{
+			OutOfRangeShieldMesh->SetMaterial(0, ShieldMID);
+		}
+	}
+
+	if (ShieldMID != nullptr)
+	{
+		const FLinearColor TeamShieldCol = (Team == ETeamType::Blue)
+			? FLinearColor(0.14f, 0.72f, 1.0f, 1.0f)
+			: FLinearColor(1.0f, 0.22f, 0.14f, 1.0f);
+		ShieldMID->SetVectorParameterValue(TEXT("ShieldColor"), TeamShieldCol);
+		ShieldMID->SetScalarParameterValue(TEXT("EmissiveBoost"), 4.8f);
+		ShieldMID->SetScalarParameterValue(TEXT("ShieldOpacity"), 1.0f);
+	}
+
+	ShieldVisualAlpha = 1.0f;
+	OutOfRangeShieldMesh->SetVisibility(true);
+}
+
+void ATurretActor::TriggerBarrelRecoil()
+{
+	CurrentRecoilOffset = BarrelRecoilDistance;
+	if (TurretBarrelMesh != nullptr)
+	{
+		TurretBarrelMesh->SetRelativeLocation(FVector(-CurrentRecoilOffset, 0.f, 0.f));
+	}
+}
+
+void ATurretActor::UpdateAimAndRecoil(float DeltaTime, AActor* AimTarget)
+{
+	// 1) Yaw + Pitch tracking toward AimTarget (including jumping players' Z height)
+	if (AimTarget != nullptr && TurretYawMesh != nullptr && TurretHeadMesh != nullptr)
+	{
+		const FVector AimOrigin = TurretHeadMesh->GetComponentLocation();
+		const FVector TargetLoc = AimTarget->GetActorLocation();
+		const FVector ToTarget = TargetLoc - AimOrigin;
+
+		if (!ToTarget.IsNearlyZero())
+		{
+			const FRotator WorldAimRot = ToTarget.Rotation();
+			const FRotator LocalAimRot = GetActorTransform().InverseTransformRotation(WorldAimRot.Quaternion()).Rotator();
+
+			const FRotator CurrentYawRot(0.f, CurrentTurretYaw, 0.f);
+			const FRotator TargetYawRot(0.f, LocalAimRot.Yaw, 0.f);
+			CurrentTurretYaw = FMath::RInterpTo(CurrentYawRot, TargetYawRot, DeltaTime, TurretYawSpeed).Yaw;
+
+			const float ClampedTargetPitch = FMath::Clamp(LocalAimRot.Pitch, MinPitchAngle, MaxPitchAngle);
+			CurrentTurretPitch = FMath::FInterpTo(CurrentTurretPitch, ClampedTargetPitch, DeltaTime, TurretPitchSpeed);
+
+			TurretYawMesh->SetRelativeRotation(FRotator(0.f, CurrentTurretYaw, 0.f));
+			TurretHeadMesh->SetRelativeRotation(FRotator(CurrentTurretPitch, 0.f, 0.f));
+		}
+	}
+	else if (TurretHeadMesh != nullptr && !FMath::IsNearlyZero(CurrentTurretPitch, 0.1f))
+	{
+		// Smoothly return Pitch to level when no target is in range
+		CurrentTurretPitch = FMath::FInterpTo(CurrentTurretPitch, 0.f, DeltaTime, TurretPitchSpeed * 0.5f);
+		TurretHeadMesh->SetRelativeRotation(FRotator(CurrentTurretPitch, 0.f, 0.f));
+	}
+
+	// 2) Smooth barrel recoil recovery back to 0 along local X
+	if (TurretBarrelMesh != nullptr && CurrentRecoilOffset > 0.f)
+	{
+		CurrentRecoilOffset = FMath::FInterpTo(CurrentRecoilOffset, 0.f, DeltaTime, BarrelRecoilRecoverySpeed);
+		if (CurrentRecoilOffset < 0.0005f)
+		{
+			CurrentRecoilOffset = 0.f;
+		}
+		TurretBarrelMesh->SetRelativeLocation(FVector(-CurrentRecoilOffset, 0.f, 0.f));
+	}
 }
 
 float ATurretActor::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
@@ -172,6 +462,20 @@ float ATurretActor::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	if (DamageCauser != nullptr && !TPSAOSTeamUtils::AreEnemies(this, DamageCauser))
 	{
 		return 0.f;
+	}
+
+	// Block all damage from outside turret AttackRange and flash the hexagonal energy shield!
+	const AActor* Attacker = (EventInstigator != nullptr && EventInstigator->GetPawn() != nullptr)
+		? Cast<AActor>(EventInstigator->GetPawn())
+		: DamageCauser;
+	if (Attacker != nullptr)
+	{
+		const float Dist2D = FVector::Dist2D(GetActorLocation(), Attacker->GetActorLocation());
+		if (Dist2D > AttackRange)
+		{
+			Multicast_TriggerOutOfRangeShield();
+			return 0.f;
+		}
 	}
 
 	float FinalDamage = DamageAmount;
@@ -214,12 +518,33 @@ void ATurretActor::OnRep_Health()
 
 void ATurretActor::OnRep_Destroyed()
 {
-	if (bIsDestroyed && TurretMesh != nullptr)
+	if (bIsDestroyed)
 	{
-		TurretMesh->SetVisibility(false, true);
-		TurretMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		auto HidePart = [](UStaticMeshComponent* Comp)
+		{
+			if (Comp != nullptr)
+			{
+				Comp->SetVisibility(false, true);
+				Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			}
+		};
+		HidePart(TurretMesh);
+		HidePart(TurretYawMesh);
+		HidePart(TurretHeadMesh);
+		HidePart(TurretBarrelMesh);
 	}
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
+	if (OutOfRangeShieldMesh != nullptr)
+	{
+		OutOfRangeShieldMesh->SetVisibility(false);
+	}
+	ShieldVisualAlpha = 0.f;
 	UpdateStatusText();
+	UpdateRangeIndicator();
 }
 
 void ATurretActor::UpdateStatusText()
@@ -232,4 +557,58 @@ void ATurretActor::UpdateStatusText()
 	StatusText->SetTextRenderColor((Team == ETeamType::Blue) ? FColor::Cyan : FColor::Red);
 	StatusText->SetText(FText::FromString(FString::Printf(TEXT("[%s TURRET]\n%.0f / %.0f"), *TeamLabel, CurrentHP, MaxHP)));
 	StatusText->SetVisibility(!bIsDestroyed);
+}
+
+void ATurretActor::UpdateRangeIndicator()
+{
+	if (RangeIndicatorDecal == nullptr)
+	{
+		return;
+	}
+
+	const bool bVisible = bShowRangeIndicator && !bIsDestroyed;
+	RangeIndicatorDecal->SetVisibility(bVisible);
+	if (!bVisible)
+	{
+		return;
+	}
+
+	RangeIndicatorDecal->SetUsingAbsoluteScale(true);
+	RangeIndicatorDecal->SetRelativeLocation(FVector::ZeroVector);
+	RangeIndicatorDecal->SetRelativeRotation(FRotator(-90.f, 0.f, 0.f));
+	RangeIndicatorDecal->DecalSize = FVector(400.f, AttackRange, AttackRange);
+
+	if (RangeIndicatorMaterial == nullptr)
+	{
+		RangeIndicatorMaterial = LoadObject<UMaterialInterface>(
+			nullptr, TEXT("/Game/Asset/Turret/M_TurretRangeIndicator.M_TurretRangeIndicator"));
+	}
+
+	if (RangeIndicatorMaterial != nullptr)
+	{
+		if (RangeIndicatorMID == nullptr || RangeIndicatorMID->Parent != RangeIndicatorMaterial)
+		{
+			RangeIndicatorMID = UMaterialInstanceDynamic::Create(RangeIndicatorMaterial, this);
+		}
+		if (RangeIndicatorMID != nullptr)
+		{
+			FLinearColor Color = (Team == ETeamType::Blue)
+				? FLinearColor(0.05f, 0.70f, 1.0f, 1.0f)
+				: FLinearColor(1.0f, 0.15f, 0.15f, 1.0f);
+			float Emissive = 1.15f;
+			float BaseOpacity = 0.18f;
+
+			if (bAlertRangeVisual)
+			{
+				Color = FLinearColor(1.0f, 0.30f, 0.05f, 1.0f);
+				Emissive = 1.65f;
+				BaseOpacity = 0.30f;
+			}
+
+			RangeIndicatorMID->SetVectorParameterValue(TEXT("RingColor"), Color);
+			RangeIndicatorMID->SetScalarParameterValue(TEXT("EmissiveStrength"), Emissive);
+			RangeIndicatorMID->SetScalarParameterValue(TEXT("OpacityScale"), BaseOpacity);
+			RangeIndicatorDecal->SetDecalMaterial(RangeIndicatorMID);
+		}
+	}
 }

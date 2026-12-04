@@ -2,11 +2,14 @@
 
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
 #include "PlayerAnim.h"
 #include "PlayerCombatComp.h"
 #include "PlayerMovementComp.h"
 #include "PlayerStatComp.h"
 #include "TPSAOSGameMode.h"
+#include "TPSAOSGameState.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -35,14 +38,24 @@ ATPS_Player::ATPS_Player()
 		GetMesh()->SetSkeletalMesh(tempSkMesh.Object);
 		GetMesh()->SetRelativeLocation(FVector(0.0, 0.0, -90.0));
 		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+		GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		GetMesh()->SetReceivesDecals(false);
+	}
+
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	}
 
 	springArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("SpringArm"));
 	if (springArm != nullptr)
 	{
 		springArm->SetupAttachment(RootComponent);
-		springArm->SetRelativeLocation(FVector(0.0, 80.0, 80.0));
+		springArm->SetRelativeLocation(FVector(0.0, 0.0, 20.0));
 		springArm->SetRelativeRotation(FRotator::ZeroRotator);
+		springArm->TargetArmLength = 320.0f;
+		springArm->SocketOffset = FVector(0.0, 65.0, 65.0);
 		springArm->bUsePawnControlRotation = true;
 		springArm->bDoCollisionTest = true;
 	}
@@ -50,7 +63,7 @@ ATPS_Player::ATPS_Player()
 	camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	if (camera != nullptr && springArm != nullptr)
 	{
-		camera->SetupAttachment(springArm);
+		camera->SetupAttachment(springArm, USpringArmComponent::SocketName);
 		camera->bUsePawnControlRotation = false;
 	}
 
@@ -59,6 +72,7 @@ ATPS_Player::ATPS_Player()
 	{
 		sniperMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
 		sniperMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		sniperMesh->SetReceivesDecals(false);
 
 		ConstructorHelpers::FObjectFinder<UStaticMesh> tempSniperMesh(
 			TEXT("/Script/Engine.StaticMesh'/Game/Asset/SniperGun/sniper11.sniper11'"));
@@ -74,6 +88,33 @@ ATPS_Player::ATPS_Player()
 	playerStatComponent = CreateDefaultSubobject<UPlayerStatComp>(TEXT("PlayerStatComponent"));
 	playerMovementComponent = CreateDefaultSubobject<UPlayerMovementComp>(TEXT("PlayerMovementComponent"));
 	playerCombatComponent = CreateDefaultSubobject<UPlayerCombatComp>(TEXT("PlayerCombatComponent"));
+
+	// Auto-load default Enhanced Input assets so WASD/MouseLook/Jump work out of the box
+	static ConstructorHelpers::FObjectFinder<UInputMappingContext> IMCDefaultFinder(TEXT("/Game/Input/IMC_Default.IMC_Default"));
+	if (IMCDefaultFinder.Succeeded())
+	{
+		defaultMappingContext = IMCDefaultFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UInputMappingContext> IMCMouseFinder(TEXT("/Game/Input/IMC_MouseLook.IMC_MouseLook"));
+	if (IMCMouseFinder.Succeeded())
+	{
+		mouseLookMappingContext = IMCMouseFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UInputAction> IAMoveFinder(TEXT("/Game/Input/Actions/IA_Move.IA_Move"));
+	if (IAMoveFinder.Succeeded())
+	{
+		moveAction = IAMoveFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UInputAction> IALookFinder(TEXT("/Game/Input/Actions/IA_MouseLook.IA_MouseLook"));
+	if (IALookFinder.Succeeded())
+	{
+		lookAction = IALookFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UInputAction> IAJumpFinder(TEXT("/Game/Input/Actions/IA_Jump.IA_Jump"));
+	if (IAJumpFinder.Succeeded())
+	{
+		jumpAction = IAJumpFinder.Object;
+	}
 }
 
 void ATPS_Player::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -101,15 +142,89 @@ void ATPS_Player::BeginPlay()
 		playerStatComponent->OnDied.AddDynamic(this, &ATPS_Player::HandlePlayerDied);
 	}
 
+	if (GetCapsuleComponent() != nullptr)
+	{
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
+	if (GetMesh() != nullptr)
+	{
+		GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
+
+	if (springArm != nullptr)
+	{
+		springArm->SetRelativeLocation(FVector(0.0, 0.0, 50.0));
+		springArm->SetRelativeRotation(FRotator::ZeroRotator);
+		springArm->TargetArmLength = 320.0f;
+		springArm->SocketOffset = FVector(0.0, 65.0, 45.0);
+		springArm->bUsePawnControlRotation = true;
+		springArm->bDoCollisionTest = true;
+		springArm->ProbeChannel = ECC_Camera;
+	}
+	if (camera != nullptr)
+	{
+		if (springArm != nullptr)
+		{
+			camera->AttachToComponent(springArm, FAttachmentTransformRules::SnapToTargetNotIncludingScale, USpringArmComponent::SocketName);
+		}
+		camera->SetRelativeLocation(FVector::ZeroVector);
+		camera->SetRelativeRotation(FRotator::ZeroRotator);
+		camera->bUsePawnControlRotation = false;
+	}
+
+	// Ensure Enhanced Input assets are loaded even if Blueprint CDO serialized them as null
+	if (defaultMappingContext == nullptr)
+	{
+		defaultMappingContext = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_Default.IMC_Default"));
+	}
+	if (mouseLookMappingContext == nullptr)
+	{
+		mouseLookMappingContext = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_MouseLook.IMC_MouseLook"));
+	}
+	if (moveAction == nullptr)
+	{
+		moveAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Move.IA_Move"));
+	}
+	if (lookAction == nullptr)
+	{
+		lookAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_MouseLook.IA_MouseLook"));
+	}
+	if (jumpAction == nullptr)
+	{
+		jumpAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Jump.IA_Jump"));
+	}
+
+	// Prevent turret range decals from painting onto player body or weapon
+	if (GetMesh() != nullptr)
+	{
+		GetMesh()->SetReceivesDecals(false);
+	}
+	if (sniperMesh != nullptr)
+	{
+		sniperMesh->SetReceivesDecals(false);
+	}
+
 	if (IsLocallyControlled())
 	{
 		if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
 		{
+			const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr;
+			const bool bInLobby = (GS != nullptr && GS->MatchPhase == EMatchPhase::Waiting);
+			if (!bInLobby)
+			{
+				PlayerController->SetInputMode(FInputModeGameOnly());
+				PlayerController->bShowMouseCursor = false;
+			}
+
 			if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PlayerController->GetLocalPlayer()))
 			{
 				if (defaultMappingContext != nullptr)
 				{
 					Subsystem->AddMappingContext(defaultMappingContext, 0);
+				}
+				if (mouseLookMappingContext != nullptr)
+				{
+					Subsystem->AddMappingContext(mouseLookMappingContext, 0);
 				}
 			}
 		}
@@ -130,6 +245,43 @@ void ATPS_Player::BeginPlay()
 	}
 }
 
+void ATPS_Player::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+
+	if (defaultMappingContext == nullptr)
+	{
+		defaultMappingContext = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_Default.IMC_Default"));
+	}
+	if (mouseLookMappingContext == nullptr)
+	{
+		mouseLookMappingContext = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_MouseLook.IMC_MouseLook"));
+	}
+
+	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+	{
+		const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr;
+		const bool bInLobby = (GS != nullptr && GS->MatchPhase == EMatchPhase::Waiting);
+		if (!bInLobby)
+		{
+			PlayerController->SetInputMode(FInputModeGameOnly());
+			PlayerController->bShowMouseCursor = false;
+		}
+
+		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PlayerController->GetLocalPlayer()))
+		{
+			if (defaultMappingContext != nullptr)
+			{
+				Subsystem->AddMappingContext(defaultMappingContext, 0);
+			}
+			if (mouseLookMappingContext != nullptr)
+			{
+				Subsystem->AddMappingContext(mouseLookMappingContext, 0);
+			}
+		}
+	}
+}
+
 void ATPS_Player::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
@@ -146,6 +298,20 @@ void ATPS_Player::Tick(float DeltaTime)
 void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+	// Ensure InputActions are loaded before binding (in case SetupPlayerInputComponent runs before BeginPlay)
+	if (moveAction == nullptr)
+	{
+		moveAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Move.IA_Move"));
+	}
+	if (lookAction == nullptr)
+	{
+		lookAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_MouseLook.IA_MouseLook"));
+	}
+	if (jumpAction == nullptr)
+	{
+		jumpAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Jump.IA_Jump"));
+	}
 
 	UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent);
 
@@ -600,5 +766,29 @@ void ATPS_Player::SelectTraitSurvival()
 	if (playerStatComponent != nullptr)
 	{
 		playerStatComponent->SelectTrait(ETraitType::Survival);
+	}
+}
+
+void ATPS_Player::Server_RequestStartMatchmaking_Implementation()
+{
+	if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+	{
+		GM->StartMatchmaking();
+	}
+}
+
+void ATPS_Player::Server_RequestCancelMatchmaking_Implementation()
+{
+	if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+	{
+		GM->CancelMatchmaking();
+	}
+}
+
+void ATPS_Player::Server_RequestStartPractice_Implementation()
+{
+	if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+	{
+		GM->StartPracticeMatch();
 	}
 }

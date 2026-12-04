@@ -28,6 +28,7 @@ protected:
 
 public:
 	virtual void Tick(float DeltaTime) override;
+	virtual void PawnClientRestart() override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent,
 	                         class AController* EventInstigator, AActor* DamageCauser) override;
@@ -41,6 +42,16 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Lifecycle")
 	void RespawnAt(const FTransform& SpawnTransform);
+
+	/** Lobby RPCs invoked from ULobbyWidget */
+	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Match|Lobby")
+	void Server_RequestStartMatchmaking();
+
+	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Match|Lobby")
+	void Server_RequestCancelMatchmaking();
+
+	UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Match|Lobby")
+	void Server_RequestStartPractice();
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -67,9 +78,11 @@ protected:
 	UPROPERTY()
 	UUserWidget* sniperUI = nullptr;
 
-	/** Enhanced Input assets (optional; fallback bindings work immediately if unassigned) */
+	/** Enhanced Input assets (auto-loaded from /Game/Input/ by default) */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
 	UInputMappingContext* defaultMappingContext = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
+	UInputMappingContext* mouseLookMappingContext = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
 	UInputAction* moveAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")

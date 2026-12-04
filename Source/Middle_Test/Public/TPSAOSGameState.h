@@ -52,6 +52,19 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Boss")
 	bool bIsBossActive = false;
 
+	/** Lobby matchmaking / practice state */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Lobby")
+	bool bIsMatchmaking = false;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Lobby")
+	float MatchmakingElapsedTime = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Lobby")
+	float MatchmakingTimeout = 10.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Lobby")
+	bool bIsPracticeMode = false;
+
 	UPROPERTY(BlueprintAssignable, Category = "Match|Events")
 	FOnMatchAnnouncement OnMatchAnnouncement;
 

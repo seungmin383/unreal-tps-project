@@ -29,6 +29,8 @@ AProductionCore::AProductionCore()
 	StatusText->SetRelativeLocation(FVector(0.f, 0.f, 80.f));
 	StatusText->SetHorizontalAlignment(EHTA_Center);
 	StatusText->SetWorldSize(42.f);
+	StatusText->SetVisibility(false);
+	StatusText->SetHiddenInGame(true);
 }
 
 void AProductionCore::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -49,6 +51,11 @@ void AProductionCore::BeginPlay()
 		CurrentHP = MaxHP;
 		bIsImmune = true;
 		bIsDestroyed = false;
+	}
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
 	}
 	UpdateStatusText();
 }
@@ -90,6 +97,11 @@ void AProductionCore::SetImmune(bool bNewImmune)
 	}
 	bIsImmune = bNewImmune;
 	OnImmunityChanged.Broadcast(bIsImmune);
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
 	UpdateStatusText();
 }
 
@@ -114,6 +126,11 @@ float AProductionCore::TakeDamage(float DamageAmount, FDamageEvent const& Damage
 	const float ActualDamage = FMath::Min(CurrentHP, FinalDamage);
 	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
 	UpdateStatusText();
 
 	if (CurrentHP <= 0.f)
@@ -131,12 +148,22 @@ float AProductionCore::TakeDamage(float DamageAmount, FDamageEvent const& Damage
 void AProductionCore::OnRep_Health()
 {
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
 	UpdateStatusText();
 }
 
 void AProductionCore::OnRep_Immune()
 {
 	OnImmunityChanged.Broadcast(bIsImmune);
+	if (StatusText != nullptr)
+	{
+		StatusText->SetVisibility(false);
+		StatusText->SetHiddenInGame(true);
+	}
 	UpdateStatusText();
 }
 

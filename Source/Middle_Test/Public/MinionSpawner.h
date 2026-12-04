@@ -57,6 +57,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Wave")
 	float WaveInterval = 20.f;
 
+	/** Delay in seconds between each individual minion spawning within a wave */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Wave")
+	float SpawnStaggerInterval = 0.75f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Wave")
 	int32 MaxAliveMinionsPerLane = 24;
 
@@ -70,7 +74,12 @@ protected:
 protected:
 	bool bFirstWaveSpawned = false;
 	float WaveTimer = 0.f;
+	float StaggerTimer = 0.f;
 	int32 WaveCount = 0;
+	int32 PendingSpawnIndex = 0;
+	bool bPendingWaveEmpowered = false;
 
+	TArray<EMinionType> PendingSpawnQueue;
+	TArray<FVector> PendingWaypoints;
 	TArray<TWeakObjectPtr<ARobotMinion>> SpawnedMinions;
 };
