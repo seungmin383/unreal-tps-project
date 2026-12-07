@@ -13,7 +13,10 @@
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/LocalPlayer.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -88,6 +91,75 @@ ATPS_Player::ATPS_Player()
 	playerStatComponent = CreateDefaultSubobject<UPlayerStatComp>(TEXT("PlayerStatComponent"));
 	playerMovementComponent = CreateDefaultSubobject<UPlayerMovementComp>(TEXT("PlayerMovementComponent"));
 	playerCombatComponent = CreateDefaultSubobject<UPlayerCombatComp>(TEXT("PlayerCombatComponent"));
+
+	// Buff visual aura components (Red = Overload, Blue = Barrier)
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> AuraSphereMeshFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> OverloadAuraMatFinder(TEXT("/Game/Asset/NeutralRobots/Effects/M_BuffAura_Overload.M_BuffAura_Overload"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BarrierAuraMatFinder(TEXT("/Game/Asset/NeutralRobots/Effects/M_BuffAura_Barrier.M_BuffAura_Barrier"));
+
+	OverloadAuraLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("OverloadAuraLight"));
+	if (OverloadAuraLight != nullptr)
+	{
+		OverloadAuraLight->SetupAttachment(RootComponent);
+		OverloadAuraLight->SetRelativeLocation(FVector(0.f, 0.f, 20.f));
+		OverloadAuraLight->SetLightColor(FLinearColor(1.0f, 0.14f, 0.08f));
+		OverloadAuraLight->SetIntensity(2600.f);
+		OverloadAuraLight->SetAttenuationRadius(340.f);
+		OverloadAuraLight->SetCastShadows(false);
+		OverloadAuraLight->SetVisibility(false);
+	}
+
+	OverloadAuraRingMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("OverloadAuraRingMesh"));
+	if (OverloadAuraRingMesh != nullptr)
+	{
+		OverloadAuraRingMesh->SetupAttachment(RootComponent);
+		OverloadAuraRingMesh->SetRelativeLocation(FVector(0.f, 0.f, 0.f));
+		OverloadAuraRingMesh->SetRelativeScale3D(FVector(1.30f, 1.30f, 2.05f));
+		OverloadAuraRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		OverloadAuraRingMesh->SetCastShadow(false);
+		OverloadAuraRingMesh->SetReceivesDecals(false);
+		if (AuraSphereMeshFinder.Succeeded())
+		{
+			OverloadAuraRingMesh->SetStaticMesh(AuraSphereMeshFinder.Object);
+		}
+		if (OverloadAuraMatFinder.Succeeded())
+		{
+			OverloadAuraRingMesh->SetMaterial(0, OverloadAuraMatFinder.Object);
+		}
+		OverloadAuraRingMesh->SetVisibility(false);
+	}
+
+	BarrierAuraLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("BarrierAuraLight"));
+	if (BarrierAuraLight != nullptr)
+	{
+		BarrierAuraLight->SetupAttachment(RootComponent);
+		BarrierAuraLight->SetRelativeLocation(FVector(0.f, 0.f, 10.f));
+		BarrierAuraLight->SetLightColor(FLinearColor(0.12f, 0.65f, 1.0f));
+		BarrierAuraLight->SetIntensity(2600.f);
+		BarrierAuraLight->SetAttenuationRadius(340.f);
+		BarrierAuraLight->SetCastShadows(false);
+		BarrierAuraLight->SetVisibility(false);
+	}
+
+	BarrierAuraRingMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BarrierAuraRingMesh"));
+	if (BarrierAuraRingMesh != nullptr)
+	{
+		BarrierAuraRingMesh->SetupAttachment(RootComponent);
+		BarrierAuraRingMesh->SetRelativeLocation(FVector(0.f, 0.f, 0.f));
+		BarrierAuraRingMesh->SetRelativeScale3D(FVector(1.45f, 1.45f, 2.20f));
+		BarrierAuraRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		BarrierAuraRingMesh->SetCastShadow(false);
+		BarrierAuraRingMesh->SetReceivesDecals(false);
+		if (AuraSphereMeshFinder.Succeeded())
+		{
+			BarrierAuraRingMesh->SetStaticMesh(AuraSphereMeshFinder.Object);
+		}
+		if (BarrierAuraMatFinder.Succeeded())
+		{
+			BarrierAuraRingMesh->SetMaterial(0, BarrierAuraMatFinder.Object);
+		}
+		BarrierAuraRingMesh->SetVisibility(false);
+	}
 
 	// Auto-load default Enhanced Input assets so WASD/MouseLook/Jump work out of the box
 	static ConstructorHelpers::FObjectFinder<UInputMappingContext> IMCDefaultFinder(TEXT("/Game/Input/IMC_Default.IMC_Default"));
@@ -204,6 +276,47 @@ void ATPS_Player::BeginPlay()
 		sniperMesh->SetReceivesDecals(false);
 	}
 
+	// Dual-layer rising flame-like Ki aura (open cylinder via shader cap mask)
+	UStaticMesh* AuraCyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UMaterialInterface* KiAuraMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Asset/NeutralRobots/Effects/M_BuffAura_Ki.M_BuffAura_Ki"));
+
+	if (OverloadAuraRingMesh != nullptr)
+	{
+		if (AuraCyl != nullptr)
+		{
+			OverloadAuraRingMesh->SetStaticMesh(AuraCyl);
+		}
+		if (KiAuraMat != nullptr)
+		{
+			OverloadAuraRingMesh->SetMaterial(0, KiAuraMat);
+			OverloadAuraMID = OverloadAuraRingMesh->CreateAndSetMaterialInstanceDynamic(0);
+		}
+		OverloadAuraRingMesh->SetRelativeLocation(FVector(0.f, 0.f, 10.f));
+		OverloadAuraRingMesh->SetRelativeRotation(FRotator::ZeroRotator);
+		OverloadAuraRingMesh->SetRelativeScale3D(FVector(1.05f, 1.05f, 2.25f));
+		OverloadAuraRingMesh->SetVisibility(false);
+	}
+	if (BarrierAuraRingMesh != nullptr)
+	{
+		if (AuraCyl != nullptr)
+		{
+			BarrierAuraRingMesh->SetStaticMesh(AuraCyl);
+		}
+		if (KiAuraMat != nullptr)
+		{
+			BarrierAuraRingMesh->SetMaterial(0, KiAuraMat);
+			BarrierAuraMID = BarrierAuraRingMesh->CreateAndSetMaterialInstanceDynamic(0);
+		}
+		BarrierAuraRingMesh->SetRelativeLocation(FVector(0.f, 0.f, 22.f));
+		BarrierAuraRingMesh->SetRelativeRotation(FRotator(0.f, 45.f, 0.f));
+		BarrierAuraRingMesh->SetRelativeScale3D(FVector(1.45f, 1.45f, 2.75f));
+		BarrierAuraRingMesh->SetVisibility(false);
+	}
+	if (BarrierAuraLight != nullptr)
+	{
+		BarrierAuraLight->SetVisibility(false);
+	}
+
 	if (IsLocallyControlled())
 	{
 		if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
@@ -292,6 +405,90 @@ void ATPS_Player::Tick(float DeltaTime)
 		const float t = FMath::Clamp(timeAcc / timer, 0.f, 1.f);
 		const float currentFov = FMath::Lerp(startFov, targetFov, t);
 		camera->SetFieldOfView(currentFov);
+	}
+
+	UpdateBuffAuraEffects(DeltaTime);
+}
+
+void ATPS_Player::UpdateBuffAuraEffects(float DeltaTime)
+{
+	if (playerStatComponent == nullptr)
+	{
+		return;
+	}
+
+	const bool bAlive = !playerStatComponent->IsDead();
+	const bool bOverload = bAlive && playerStatComponent->HasOverloadBuff();
+	const bool bBarrierShield = bAlive && playerStatComponent->HasActiveBarrierShield();
+	const bool bAnyAura = bOverload || bBarrierShield;
+	const float TimeSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+
+	// Two-tone Ki flame colors: Blue (Barrier), Red (Overload), Purple+Cyan Core (Both active)
+	FLinearColor OuterColor(0.06f, 0.48f, 1.0f, 1.0f);
+	FLinearColor CoreColor(0.65f, 0.94f, 1.0f, 1.0f);
+	if (bOverload && bBarrierShield)
+	{
+		OuterColor = FLinearColor(0.58f, 0.12f, 1.0f, 1.0f);
+		CoreColor  = FLinearColor(0.45f, 0.85f, 1.0f, 1.0f);
+	}
+	else if (bOverload)
+	{
+		OuterColor = FLinearColor(1.0f, 0.08f, 0.04f, 1.0f);
+		CoreColor  = FLinearColor(1.0f, 0.62f, 0.22f, 1.0f);
+	}
+
+	const float FlameFlicker = 0.85f + 0.20f * FMath::Sin(TimeSec * 14.0f) + 0.10f * FMath::Cos(TimeSec * 23.0f);
+
+	if (OverloadAuraLight != nullptr)
+	{
+		OverloadAuraLight->SetVisibility(bAnyAura);
+		if (bAnyAura)
+		{
+			OverloadAuraLight->SetLightColor(OuterColor);
+			OverloadAuraLight->SetIntensity(1700.f * FlameFlicker);
+			OverloadAuraLight->SetAttenuationRadius(320.f);
+		}
+	}
+
+	// Inner rising Ki layer
+	if (OverloadAuraRingMesh != nullptr)
+	{
+		OverloadAuraRingMesh->SetVisibility(bAnyAura);
+		if (bAnyAura)
+		{
+			const float S = 1.02f + 0.06f * FMath::Sin(TimeSec * 11.0f);
+			OverloadAuraRingMesh->SetRelativeScale3D(FVector(S, S, 2.25f));
+			OverloadAuraRingMesh->AddLocalRotation(FRotator(0.f, 40.f * DeltaTime, 0.f));
+			if (OverloadAuraMID != nullptr)
+			{
+				OverloadAuraMID->SetVectorParameterValue(TEXT("AuraColor"), OuterColor);
+				OverloadAuraMID->SetVectorParameterValue(TEXT("CoreColor"), CoreColor);
+				OverloadAuraMID->SetScalarParameterValue(TEXT("AuraIntensity"), 1.65f * FlameFlicker);
+			}
+		}
+	}
+
+	// Outer rising Ki layer (wider, taller, counter-rotating for 3D flame depth)
+	if (BarrierAuraRingMesh != nullptr)
+	{
+		BarrierAuraRingMesh->SetVisibility(bAnyAura);
+		if (bAnyAura)
+		{
+			const float S = 1.42f + 0.09f * FMath::Cos(TimeSec * 9.0f);
+			BarrierAuraRingMesh->SetRelativeScale3D(FVector(S, S, 2.75f));
+			BarrierAuraRingMesh->AddLocalRotation(FRotator(0.f, -28.f * DeltaTime, 0.f));
+			if (BarrierAuraMID != nullptr)
+			{
+				BarrierAuraMID->SetVectorParameterValue(TEXT("AuraColor"), OuterColor);
+				BarrierAuraMID->SetVectorParameterValue(TEXT("CoreColor"), OuterColor);
+				BarrierAuraMID->SetScalarParameterValue(TEXT("AuraIntensity"), 1.15f * FlameFlicker);
+			}
+		}
+	}
+
+	if (BarrierAuraLight != nullptr)
+	{
+		BarrierAuraLight->SetVisibility(false);
 	}
 }
 

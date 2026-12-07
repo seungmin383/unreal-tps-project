@@ -9,6 +9,8 @@
 
 class UInputMappingContext;
 class UInputAction;
+class UMaterialInstanceDynamic;
+class UPointLightComponent;
 class UPlayerMovementComp;
 class UPlayerCombatComp;
 class UPlayerStatComp;
@@ -62,6 +64,25 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	class UStaticMeshComponent* sniperMesh = nullptr;
+
+	/** Neutral buff visual aura effects (Red = Overload, Blue = Barrier) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|BuffEffects")
+	UPointLightComponent* OverloadAuraLight = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|BuffEffects")
+	UStaticMeshComponent* OverloadAuraRingMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|BuffEffects")
+	UPointLightComponent* BarrierAuraLight = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|BuffEffects")
+	UStaticMeshComponent* BarrierAuraRingMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* OverloadAuraMID = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* BarrierAuraMID = nullptr;
 
 	UPROPERTY(EditAnywhere, Category = "Effect")
 	class UParticleSystem* explosionEffect = nullptr;
@@ -124,6 +145,7 @@ protected:
 	void HandleWeaponSwitched(int32 SlotIndex, const FWeaponData& WeaponData);
 
 	void UpdateAimWidgets();
+	void UpdateBuffAuraEffects(float DeltaTime);
 
 public:
 	void Move(const FInputActionValue& Value);

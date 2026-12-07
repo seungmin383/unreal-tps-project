@@ -91,11 +91,13 @@ ATurretActor::ATurretActor()
 		RangeIndicatorDecal->SetDecalMaterial(RangeIndicatorMaterial);
 	}
 
-	// Out-of-range hexagonal energy shield dome (hidden until attacked from outside AttackRange)
+	// Out-of-range hexagonal energy shield dome sized to exact AttackRange radius (Sphere radius = 50cm at scale 1)
 	OutOfRangeShieldMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("OutOfRangeShieldMesh"));
 	OutOfRangeShieldMesh->SetupAttachment(RootComponent);
-	OutOfRangeShieldMesh->SetRelativeLocation(FVector(0.f, 0.f, 300.f));
-	OutOfRangeShieldMesh->SetRelativeScale3D(FVector(10.5f, 10.5f, 10.5f));
+	OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
+	OutOfRangeShieldMesh->SetRelativeLocation(FVector::ZeroVector);
+	const float InitialDomeScale = AttackRange / 50.f;
+	OutOfRangeShieldMesh->SetWorldScale3D(FVector(InitialDomeScale, InitialDomeScale, InitialDomeScale * 0.75f));
 	OutOfRangeShieldMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	OutOfRangeShieldMesh->SetCastShadow(false);
 	OutOfRangeShieldMesh->SetReceivesDecals(false);
@@ -147,6 +149,10 @@ void ATurretActor::BeginPlay()
 	}
 	if (OutOfRangeShieldMesh != nullptr)
 	{
+		const float DomeScale = AttackRange / 50.f;
+		OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
+		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation());
+		OutOfRangeShieldMesh->SetWorldScale3D(FVector(DomeScale, DomeScale, DomeScale * 0.75f));
 		OutOfRangeShieldMesh->SetVisibility(false);
 	}
 	ShieldVisualAlpha = 0.f;
@@ -540,6 +546,10 @@ void ATurretActor::OnRep_Destroyed()
 	}
 	if (OutOfRangeShieldMesh != nullptr)
 	{
+		const float DomeScale = AttackRange / 50.f;
+		OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
+		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation());
+		OutOfRangeShieldMesh->SetWorldScale3D(FVector(DomeScale, DomeScale, DomeScale * 0.75f));
 		OutOfRangeShieldMesh->SetVisibility(false);
 	}
 	ShieldVisualAlpha = 0.f;

@@ -20,6 +20,7 @@ public:
 	UPlayerStatComp();
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 protected:
 	virtual void BeginPlay() override;
@@ -45,6 +46,22 @@ public:
 	/** Assist window in seconds */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
 	float AssistWindowSeconds = 10.f;
+
+	/** Neutral robot short-term combat buff settings */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Buffs")
+	float OverloadBuffDuration = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Buffs")
+	float OverloadAttackSpeedBonus = 0.30f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Buffs")
+	float BarrierBuffDuration = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Buffs")
+	float BarrierShieldRatio = 0.30f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Buffs")
+	float BarrierRechargeCooldown = 20.f;
 
 	UPROPERTY(BlueprintAssignable, Category = "Stats|Events")
 	FOnHealthChanged OnHealthChanged;
@@ -78,9 +95,47 @@ public:
 	UFUNCTION(Server, Reliable)
 	void Server_SelectTrait(ETraitType Trait);
 
-	/** Respawn resets HP and dead flag while preserving Level, XP, and Traits */
+	/** Respawn resets HP and dead flag while preserving Level, XP, Traits, and Neutral Buffs */
 	UFUNCTION(BlueprintCallable, Category = "Stats")
 	void ResetForRespawn();
+
+	/** Grant Overload buff (+30% attack speed, persists through death) */
+	UFUNCTION(BlueprintCallable, Category = "Stats|Buffs")
+	void GrantOverloadBuff(float Duration = -1.f);
+
+	/** Grant Barrier buff (+30% MaxHP shield, recharges after cooldown or on respawn) */
+	UFUNCTION(BlueprintCallable, Category = "Stats|Buffs")
+	void GrantBarrierBuff(float Duration = -1.f);
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	bool HasOverloadBuff() const { return OverloadBuffRemaining > 0.f; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	bool HasBarrierBuff() const { return BarrierBuffRemaining > 0.f; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	bool HasActiveBarrierShield() const { return BarrierBuffRemaining > 0.f && CurrentShield > 0.f; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetAttackSpeedMultiplier() const { return HasOverloadBuff() ? (1.0f + OverloadAttackSpeedBonus) : 1.0f; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetOverloadBuffRemaining() const { return OverloadBuffRemaining; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetBarrierBuffRemaining() const { return BarrierBuffRemaining; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetBarrierRechargeRemaining() const { return BarrierRechargeRemaining; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetCurrentShield() const { return CurrentShield; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetMaxShield() const { return MaxShield; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
+	float GetShieldRatio() const { return (MaxShield > 0.f) ? (CurrentShield / MaxShield) : 0.f; }
 
 	/** Returns recent damage contributors (excluding killer) within AssistWindowSeconds */
 	TArray<AController*> GetAssistControllers(AController* KillerController) const;
@@ -156,6 +211,21 @@ protected:
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Traits")
 	int32 SurvivalStacks = 0;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Buffs")
+	float OverloadBuffRemaining = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Buffs")
+	float BarrierBuffRemaining = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Buffs")
+	float CurrentShield = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Buffs")
+	float MaxShield = 0.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Stats|Buffs")
+	float BarrierRechargeRemaining = 0.f;
 
 	/** Server-side map of attacker controller -> last damage timestamp */
 	TMap<TWeakObjectPtr<AController>, float> RecentDamagers;

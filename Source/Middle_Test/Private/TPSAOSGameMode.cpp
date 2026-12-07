@@ -887,16 +887,23 @@ void ATPSAOSGameMode::SpawnDefaultTestArenaIfNeeded()
 	SpawnLaneSpawner(ETeamType::Red, ELaneType::Top, RedBaseXY, TopCornerXY, BlueBaseXY);
 	SpawnLaneSpawner(ETeamType::Red, ELaneType::Bottom, RedBaseXY, BotCornerXY, BlueBaseXY);
 
-	// 4) 4 Neutral Robot Camps
-	const TArray<FVector> NeutralOffsets = {
-		FVector(-S * 0.45f, S * 0.45f, 0.f),
-		FVector(S * 0.45f, S * 0.45f, 0.f),
-		FVector(-S * 0.45f, -S * 0.45f, 0.f),
-		FVector(S * 0.45f, -S * 0.45f, 0.f)
+	// 4) 4 Neutral Robot Camps (2 Overload + 2 Barrier placed symmetrically)
+	const TArray<TPair<FVector, ENeutralRobotType>> NeutralConfigs = {
+		{ FVector(-S * 0.45f,  S * 0.45f, 0.f), ENeutralRobotType::Overload },
+		{ FVector( S * 0.45f,  S * 0.45f, 0.f), ENeutralRobotType::Barrier  },
+		{ FVector(-S * 0.45f, -S * 0.45f, 0.f), ENeutralRobotType::Barrier  },
+		{ FVector( S * 0.45f, -S * 0.45f, 0.f), ENeutralRobotType::Overload }
 	};
-	for (const FVector& Offset : NeutralOffsets)
+	for (const auto& Entry : NeutralConfigs)
 	{
-		GetWorld()->SpawnActor<ANeutralRobot>(ANeutralRobot::StaticClass(), SnapToGround(Center + Offset, BaseZ, 95.f), FRotator::ZeroRotator, SpawnParams);
+		if (ANeutralRobot* Robot = GetWorld()->SpawnActor<ANeutralRobot>(
+			ANeutralRobot::StaticClass(),
+			SnapToGround(Center + Entry.Key, BaseZ, 112.f),
+			FRotator::ZeroRotator,
+			SpawnParams))
+		{
+			Robot->SetRobotType(Entry.Value);
+		}
 	}
 
 	// 5) Central Boss

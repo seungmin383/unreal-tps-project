@@ -61,6 +61,12 @@ void UPlayerCombatComp::InitCombatReferences(UCameraComponent* InCamera, UStatic
 	ApplyActiveWeaponMesh();
 }
 
+float UPlayerCombatComp::GetEffectiveFireInterval(const FWeaponData& Weapon) const
+{
+	const float SpeedMult = (OwnerStatComp != nullptr) ? OwnerStatComp->GetAttackSpeedMultiplier() : 1.0f;
+	return Weapon.GetFireInterval() / FMath::Max(0.1f, SpeedMult);
+}
+
 void UPlayerCombatComp::StartFire()
 {
 	if (OwnerStatComp != nullptr && OwnerStatComp->IsDead())
@@ -69,18 +75,6 @@ void UPlayerCombatComp::StartFire()
 	}
 	bIsFiringHeld = true;
 	FireOnce();
-
-	const FWeaponData Weapon = GetActiveWeaponData();
-	if (Weapon.bIsAutomatic && GetWorld() != nullptr)
-	{
-		GetWorld()->GetTimerManager().SetTimer(
-			AutoFireTimerHandle,
-			this,
-			&UPlayerCombatComp::FireOnce,
-			Weapon.GetFireInterval(),
-			true
-		);
-	}
 }
 
 void UPlayerCombatComp::StopFire()
@@ -131,6 +125,18 @@ void UPlayerCombatComp::FireOnce()
 	{
 		Server_PerformFire(Start, Dir);
 	}
+
+	// Schedule next automatic shot dynamically so attack-speed buffs take effect immediately
+	if (bIsFiringHeld && Weapon.bIsAutomatic && GetWorld() != nullptr)
+	{
+		GetWorld()->GetTimerManager().SetTimer(
+			AutoFireTimerHandle,
+			this,
+			&UPlayerCombatComp::FireOnce,
+			GetEffectiveFireInterval(Weapon),
+			false
+		);
+	}
 }
 
 void UPlayerCombatComp::FireAtDirection(const FVector& TraceStart, const FVector& TraceDir)
@@ -180,7 +186,7 @@ void UPlayerCombatComp::Server_PerformFire_Implementation(FVector_NetQuantize Tr
 
 	const FWeaponData& Weapon = WeaponSlots[ActiveSlotIndex];
 	const float Now = GetWorld()->GetTimeSeconds();
-	if ((Now - LastFireServerTime) < (Weapon.GetFireInterval() * 0.85f))
+	if ((Now - LastFireServerTime) < (GetEffectiveFireInterval(Weapon) * 0.85f))
 	{
 		return;
 	}

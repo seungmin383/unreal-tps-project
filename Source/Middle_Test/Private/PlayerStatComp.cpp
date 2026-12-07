@@ -5,7 +5,7 @@
 
 UPlayerStatComp::UPlayerStatComp()
 {
-	PrimaryComponentTick.bCanEverTick = false;
+	PrimaryComponentTick.bCanEverTick = true;
 	SetIsReplicatedByDefault(true);
 }
 
@@ -21,6 +21,46 @@ void UPlayerStatComp::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
 	DOREPLIFETIME(UPlayerStatComp, FirepowerStacks);
 	DOREPLIFETIME(UPlayerStatComp, MobilityStacks);
 	DOREPLIFETIME(UPlayerStatComp, SurvivalStacks);
+	DOREPLIFETIME(UPlayerStatComp, OverloadBuffRemaining);
+	DOREPLIFETIME(UPlayerStatComp, BarrierBuffRemaining);
+	DOREPLIFETIME(UPlayerStatComp, CurrentShield);
+	DOREPLIFETIME(UPlayerStatComp, MaxShield);
+	DOREPLIFETIME(UPlayerStatComp, BarrierRechargeRemaining);
+}
+
+void UPlayerStatComp::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+
+	if (OverloadBuffRemaining > 0.f)
+	{
+		OverloadBuffRemaining = FMath::Max(0.f, OverloadBuffRemaining - DeltaTime);
+	}
+
+	if (BarrierBuffRemaining > 0.f)
+	{
+		BarrierBuffRemaining = FMath::Max(0.f, BarrierBuffRemaining - DeltaTime);
+		if (BarrierBuffRemaining <= 0.f)
+		{
+			CurrentShield = 0.f;
+			MaxShield = 0.f;
+			BarrierRechargeRemaining = 0.f;
+		}
+		else if (!bIsDead && CurrentShield <= 0.f && BarrierRechargeRemaining > 0.f)
+		{
+			BarrierRechargeRemaining = FMath::Max(0.f, BarrierRechargeRemaining - DeltaTime);
+			if (BarrierRechargeRemaining <= 0.f)
+			{
+				MaxShield = MaxHP * BarrierShieldRatio;
+				CurrentShield = MaxShield;
+			}
+		}
+	}
 }
 
 void UPlayerStatComp::BeginPlay()
@@ -51,17 +91,35 @@ float UPlayerStatComp::ApplyDamage(float DamageAmount, AController* EventInstiga
 		RecentDamagers.Add(EventInstigator, GetWorld()->GetTimeSeconds());
 	}
 
-	const float ActualDamage = FMath::Min(CurrentHP, DamageAmount);
-	CurrentHP = FMath::Clamp(CurrentHP - ActualDamage, 0.f, MaxHP);
-	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	float RemainingDamage = DamageAmount;
+	float ShieldAbsorbed = 0.f;
+	if (CurrentShield > 0.f && BarrierBuffRemaining > 0.f)
+	{
+		ShieldAbsorbed = FMath::Min(CurrentShield, RemainingDamage);
+		CurrentShield = FMath::Max(0.f, CurrentShield - ShieldAbsorbed);
+		RemainingDamage -= ShieldAbsorbed;
+
+		if (CurrentShield <= 0.f)
+		{
+			BarrierRechargeRemaining = BarrierRechargeCooldown;
+		}
+	}
+
+	const float ActualHPDamage = FMath::Min(CurrentHP, RemainingDamage);
+	if (ActualHPDamage > 0.f)
+	{
+		CurrentHP = FMath::Clamp(CurrentHP - ActualHPDamage, 0.f, MaxHP);
+		OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	}
 
 	if (CurrentHP <= 0.f)
 	{
 		bIsDead = true;
+		CurrentShield = 0.f;
 		OnDied.Broadcast(GetOwner(), EventInstigator);
 	}
 
-	return ActualDamage;
+	return ShieldAbsorbed + ActualHPDamage;
 }
 
 void UPlayerStatComp::Heal(float HealAmount)
@@ -164,7 +222,45 @@ void UPlayerStatComp::ResetForRespawn()
 	RecentDamagers.Empty();
 	RecalculateMaxHP(false);
 	CurrentHP = MaxHP;
+
+	// Neutral robot buffs persist through death; Barrier shield immediately regenerates on respawn
+	if (BarrierBuffRemaining > 0.f)
+	{
+		MaxShield = MaxHP * BarrierShieldRatio;
+		CurrentShield = MaxShield;
+		BarrierRechargeRemaining = 0.f;
+	}
+	else
+	{
+		MaxShield = 0.f;
+		CurrentShield = 0.f;
+		BarrierRechargeRemaining = 0.f;
+	}
+
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+}
+
+void UPlayerStatComp::GrantOverloadBuff(float Duration)
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+	const float AppliedDuration = (Duration > 0.f) ? Duration : OverloadBuffDuration;
+	OverloadBuffRemaining = FMath::Max(OverloadBuffRemaining, AppliedDuration);
+}
+
+void UPlayerStatComp::GrantBarrierBuff(float Duration)
+{
+	if (GetOwner() == nullptr || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+	const float AppliedDuration = (Duration > 0.f) ? Duration : BarrierBuffDuration;
+	BarrierBuffRemaining = FMath::Max(BarrierBuffRemaining, AppliedDuration);
+	MaxShield = MaxHP * BarrierShieldRatio;
+	CurrentShield = MaxShield;
+	BarrierRechargeRemaining = 0.f;
 }
 
 TArray<AController*> UPlayerStatComp::GetAssistControllers(AController* KillerController) const
@@ -222,6 +318,12 @@ void UPlayerStatComp::RecalculateMaxHP(bool bHealAddedAmount)
 	else
 	{
 		CurrentHP = FMath::Clamp(CurrentHP, 0.f, MaxHP);
+	}
+
+	if (BarrierBuffRemaining > 0.f)
+	{
+		MaxShield = MaxHP * BarrierShieldRatio;
+		CurrentShield = FMath::Clamp(CurrentShield, 0.f, MaxShield);
 	}
 
 	OnHealthChanged.Broadcast(CurrentHP, MaxHP);

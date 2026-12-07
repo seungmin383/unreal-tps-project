@@ -2,6 +2,7 @@
 
 #include "CentralBoss.h"
 #include "LobbyWidget.h"
+#include "NeutralRobot.h"
 #include "PlayerCombatComp.h"
 #include "PlayerMovementComp.h"
 #include "PlayerStatComp.h"
@@ -217,12 +218,42 @@ void ATPSAOSHUD::DrawHUD()
 		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), BoxX, BoxY, 270.f, 92.f);
 
 		const FString TeamTag = (TPSAOSTeamUtils::GetActorTeam(Player) == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED");
-		DrawText(FString::Printf(TEXT("[%s] Lv.%d   HP %.0f / %.0f"), *TeamTag, Stat->GetLevel(), Stat->GetCurrentHP(), Stat->GetMaxHP()),
-		         FLinearColor::White, BoxX + 12.f, BoxY + 10.f, Font, 1.05f);
+		const float CurShield = Stat->GetCurrentShield();
+		const FString HPHeader = (CurShield > 0.1f)
+			? FString::Printf(TEXT("[%s] Lv.%d   HP %.0f / %.0f  (+%.0f)"), *TeamTag, Stat->GetLevel(), Stat->GetCurrentHP(), Stat->GetMaxHP(), CurShield)
+			: FString::Printf(TEXT("[%s] Lv.%d   HP %.0f / %.0f"), *TeamTag, Stat->GetLevel(), Stat->GetCurrentHP(), Stat->GetMaxHP());
+		DrawText(HPHeader, FLinearColor::White, BoxX + 12.f, BoxY + 10.f, Font, 1.05f);
 
-		// HP bar
+		// HP bar + Barrier shield bar overlay
 		DrawRect(FLinearColor(0.2f, 0.2f, 0.2f, 0.9f), BoxX + 12.f, BoxY + 34.f, 246.f, 14.f);
 		DrawRect(FLinearColor(0.15f, 0.85f, 0.25f, 0.95f), BoxX + 12.f, BoxY + 34.f, 246.f * Stat->GetHealthRatio(), 14.f);
+		if (CurShield > 0.1f && Stat->GetMaxHP() > 0.f)
+		{
+			const float ShieldBarW = FMath::Clamp(246.f * (CurShield / Stat->GetMaxHP()), 0.f, 246.f);
+			DrawRect(FLinearColor(0.20f, 0.78f, 1.0f, 0.92f), BoxX + 12.f, BoxY + 34.f, ShieldBarW, 5.f);
+		}
+
+		// Active Neutral Robot Buffs above HP box
+		float BuffY = BoxY - 30.f;
+		if (Stat->GetPendingTraitPoints() > 0)
+		{
+			BuffY -= 44.f;
+		}
+		if (Stat->HasOverloadBuff())
+		{
+			DrawRect(FLinearColor(0.35f, 0.06f, 0.04f, 0.78f), BoxX, BuffY, 270.f, 24.f);
+			DrawText(FString::Printf(TEXT("OVERLOAD  +30%% AS   (%.1fs)"), Stat->GetOverloadBuffRemaining()),
+			         FLinearColor(1.0f, 0.35f, 0.20f, 1.f), BoxX + 10.f, BuffY + 4.f, Font, 0.95f);
+			BuffY -= 28.f;
+		}
+		if (Stat->HasBarrierBuff())
+		{
+			DrawRect(FLinearColor(0.04f, 0.18f, 0.35f, 0.78f), BoxX, BuffY, 270.f, 24.f);
+			const FString BarrierStr = Stat->HasActiveBarrierShield()
+				? FString::Printf(TEXT("BARRIER  SHIELD %.0f/%.0f  (%.1fs)"), Stat->GetCurrentShield(), Stat->GetMaxShield(), Stat->GetBarrierBuffRemaining())
+				: FString::Printf(TEXT("BARRIER  RECHARGE %.1fs  (%.1fs)"), Stat->GetBarrierRechargeRemaining(), Stat->GetBarrierBuffRemaining());
+			DrawText(BarrierStr, FLinearColor(0.35f, 0.85f, 1.0f, 1.f), BoxX + 10.f, BuffY + 4.f, Font, 0.92f);
+		}
 
 		// XP bar
 		const int32 NextXP = FMath::Max(1, Stat->GetNextLevelXP());
@@ -524,6 +555,39 @@ void ATPSAOSHUD::DrawWorldHealthBars()
 			BossLabel,
 			6,
 			10000.f
+		);
+	}
+
+	// 4.5) Neutral Buff Robots (Overload & Barrier): ALWAYS visible while alive
+	for (TActorIterator<ANeutralRobot> It(World); It; ++It)
+	{
+		ANeutralRobot* Robot = *It;
+		if (Robot == nullptr || !TPSAOSTeamUtils::IsActorAlive(Robot))
+		{
+			continue;
+		}
+		const float MaxHP = Robot->GetMaxHP();
+		if (MaxHP <= 0.f)
+		{
+			continue;
+		}
+		const bool bIsBarrier = (Robot->GetRobotType() == ENeutralRobotType::Barrier);
+		const FLinearColor RobotBarColor = bIsBarrier
+			? FLinearColor(0.20f, 0.72f, 1.0f, 0.96f)
+			: FLinearColor(1.0f, 0.28f, 0.14f, 0.96f);
+		const FString RobotLabel = bIsBarrier
+			? FString::Printf(TEXT("BARRIER ROBOT  %.0f/%.0f"), Robot->GetCurrentHP(), MaxHP)
+			: FString::Printf(TEXT("OVERLOAD ROBOT  %.0f/%.0f"), Robot->GetCurrentHP(), MaxHP);
+		const FVector BarPos = Robot->GetActorLocation() + FVector(0.f, 0.f, 155.f);
+		DrawOverheadHealthBar(
+			BarPos,
+			Robot->GetCurrentHP() / MaxHP,
+			112.f,
+			6.f,
+			RobotBarColor,
+			RobotLabel,
+			4,
+			6500.f
 		);
 	}
 

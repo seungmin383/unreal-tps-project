@@ -96,6 +96,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Combat")
 	float GetCurrentAimFOV() const;
 
+	float GetEffectiveFireInterval(const FWeaponData& Weapon) const;
+
 protected:
 	void FireOnce();
 

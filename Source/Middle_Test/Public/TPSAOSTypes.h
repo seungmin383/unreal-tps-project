@@ -59,6 +59,13 @@ enum class EMinionType : uint8
 };
 
 UENUM(BlueprintType)
+enum class ENeutralRobotType : uint8
+{
+	Overload UMETA(DisplayName = "Overload Robot (+30% Attack Speed)"),
+	Barrier  UMETA(DisplayName = "Barrier Robot (+30% MaxHP Shield)")
+};
+
+UENUM(BlueprintType)
 enum class EMatchPhase : uint8
 {
 	Waiting    UMETA(DisplayName = "Waiting"),
