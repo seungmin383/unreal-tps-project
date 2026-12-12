@@ -15,4 +15,5 @@ void ATPSAOSPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	DOREPLIFETIME(ATPSAOSPlayerState, Deaths);
 	DOREPLIFETIME(ATPSAOSPlayerState, Assists);
 	DOREPLIFETIME(ATPSAOSPlayerState, RespawnTimeRemaining);
+	DOREPLIFETIME(ATPSAOSPlayerState, CurrentKillStreak);
 }

@@ -11,6 +11,8 @@ class UAnimSequence;
 class UMaterialInstanceDynamic;
 class UParticleSystem;
 class USoundBase;
+class UCapsuleComponent;
+class USphereComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnMinionHealthChanged, float, CurrentHP, float, MaxHP);
 
@@ -37,6 +39,7 @@ public:
 	virtual bool IsAlive_Implementation() const override { return !bIsDead; }
 
 	void InitMinion(ETeamType InTeam, EMinionType InType, const TArray<FVector>& InWaypoints, bool bEmpoweredByBoss);
+	void ApplyDayNightScaling(float HPMultiplier, float AttackMultiplier);
 
 	UFUNCTION(BlueprintPure, Category = "Minion")
 	float GetCurrentHP() const { return CurrentHP; }
@@ -53,6 +56,14 @@ public:
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UTextRenderComponent* StatusText = nullptr;
+
+	/** Dedicated head hitbox sphere attached to the 'head' bone for reliable headshot detection */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	USphereComponent* HeadHitboxSphere = nullptr;
+
+	/** Dedicated larger bullet/hitscan hitbox capsule (QueryOnly, ECC_Visibility) separate from smaller physics collision capsule */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UCapsuleComponent* BulletHitboxCapsule = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_VisualProfile, Category = "Minion")
 	ETeamType Team = ETeamType::Blue;
@@ -91,7 +102,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Minion|Visuals")
 	USoundBase* DeathExplosionSound = nullptr;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Minion|Stats")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Minion|Stats")
 	float MaxHP = 120.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Minion|Stats")
@@ -120,7 +131,7 @@ public:
 
 protected:
 	AActor* AcquireBestTarget() const;
-	void MoveTowardsLocation(const FVector& Dest);
+	void MoveTowardsLocation(const FVector& Dest, float RepathInterval = 0.45f);
 	void PerformAttack(AActor* Target);
 	void HandleDeath();
 
@@ -159,6 +170,7 @@ protected:
 	UMaterialInstanceDynamic* TeamMID = nullptr;
 
 	bool bPlayingWalkAnim = false;
+	bool bPlayingAttackAnim = false;
 	bool bVisualsInitialized = false;
 	float AttackAnimLockUntil = 0.f;
 	float PrevActorYaw = 0.f;
@@ -173,4 +185,14 @@ protected:
 	TWeakObjectPtr<AActor> AggroAttacker;
 	float AggroExpireTime = 0.f;
 	float AttackCooldown = 0.f;
+
+	// Throttled target scan & NavMesh repathing state
+	float TargetScanTimer = 0.f;
+	FVector LastNavDest = FVector::ZeroVector;
+	float NextRepathTime = 0.f;
+	bool bHasNavMoveGoal = false;
+
+	float BaseMaxHP = 120.f;
+	float BaseAttackDamage = 12.f;
+	bool bBaseStatsCached = false;
 };

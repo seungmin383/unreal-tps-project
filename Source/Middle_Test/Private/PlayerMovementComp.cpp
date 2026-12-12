@@ -1,10 +1,28 @@
 #include "PlayerMovementComp.h"
 
 #include "PlayerStatComp.h"
+#include "TPSAOSFeel.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
 #include "Net/UnrealNetwork.h"
+
+namespace
+{
+	float GetSyncedServerTime(const UWorld* World)
+	{
+		if (World == nullptr)
+		{
+			return 0.f;
+		}
+		if (const AGameStateBase* GS = World->GetGameState())
+		{
+			return GS->GetServerWorldTimeSeconds();
+		}
+		return World->GetTimeSeconds();
+	}
+}
 
 UPlayerMovementComp::UPlayerMovementComp()
 {
@@ -17,6 +35,7 @@ void UPlayerMovementComp::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(UPlayerMovementComp, CurrentMoveState);
 	DOREPLIFETIME(UPlayerMovementComp, bWantsSprint);
+	DOREPLIFETIME(UPlayerMovementComp, bWantsCrouch);
 	DOREPLIFETIME(UPlayerMovementComp, NextDashAllowedTime);
 }
 
@@ -38,6 +57,10 @@ void UPlayerMovementComp::BeginPlay()
 		{
 			DefaultBrakingFrictionFactor = CharMoveComp->BrakingFrictionFactor;
 			CharMoveComp->MaxWalkSpeed = NormalSpeed;
+			CharMoveComp->GetNavAgentPropertiesRef().bCanCrouch = true;
+			CharMoveComp->SetCrouchedHalfHeight(CrouchCapsuleHalfHeight);
+			CharMoveComp->MaxWalkSpeedCrouched = CrouchSpeed;
+			CharMoveComp->bCanWalkOffLedgesWhenCrouching = true;
 		}
 	}
 }
@@ -88,7 +111,15 @@ void UPlayerMovementComp::SetSprinting(bool bNewSprinting)
 		return;
 	}
 	bWantsSprint = bNewSprinting;
-	if (!GetOwner()->HasAuthority())
+	if (bWantsSprint && bWantsCrouch)
+	{
+		bWantsCrouch = false;
+		if (OwnerCharacter != nullptr)
+		{
+			OwnerCharacter->UnCrouch();
+		}
+	}
+	if (GetOwner() != nullptr && !GetOwner()->HasAuthority())
 	{
 		Server_SetSprinting(bNewSprinting);
 	}
@@ -98,7 +129,65 @@ void UPlayerMovementComp::SetSprinting(bool bNewSprinting)
 void UPlayerMovementComp::Server_SetSprinting_Implementation(bool bNewSprinting)
 {
 	bWantsSprint = bNewSprinting;
+	if (bWantsSprint && bWantsCrouch)
+	{
+		bWantsCrouch = false;
+		if (OwnerCharacter != nullptr)
+		{
+			OwnerCharacter->UnCrouch();
+		}
+	}
 	UpdateMovementStateAndSpeed();
+}
+
+void UPlayerMovementComp::SetCrouching(bool bNewCrouching)
+{
+	if (bWantsCrouch == bNewCrouching)
+	{
+		return;
+	}
+	bWantsCrouch = bNewCrouching;
+	if (bWantsCrouch)
+	{
+		bWantsSprint = false;
+		if (OwnerCharacter != nullptr && CurrentMoveState != EPlayerMoveState::Dashing && CurrentMoveState != EPlayerMoveState::Sliding)
+		{
+			OwnerCharacter->Crouch();
+		}
+	}
+	else if (OwnerCharacter != nullptr)
+	{
+		OwnerCharacter->UnCrouch();
+	}
+
+	if (GetOwner() != nullptr && !GetOwner()->HasAuthority())
+	{
+		Server_SetCrouching(bNewCrouching);
+	}
+	UpdateMovementStateAndSpeed();
+}
+
+void UPlayerMovementComp::Server_SetCrouching_Implementation(bool bNewCrouching)
+{
+	bWantsCrouch = bNewCrouching;
+	if (bWantsCrouch)
+	{
+		bWantsSprint = false;
+		if (OwnerCharacter != nullptr && CurrentMoveState != EPlayerMoveState::Dashing && CurrentMoveState != EPlayerMoveState::Sliding)
+		{
+			OwnerCharacter->Crouch();
+		}
+	}
+	else if (OwnerCharacter != nullptr)
+	{
+		OwnerCharacter->UnCrouch();
+	}
+	UpdateMovementStateAndSpeed();
+}
+
+bool UPlayerMovementComp::IsCrouching() const
+{
+	return CurrentMoveState == EPlayerMoveState::Crouching || (OwnerCharacter != nullptr && OwnerCharacter->bIsCrouched);
 }
 
 void UPlayerMovementComp::SetAiming(bool bNewAiming)
@@ -233,7 +322,7 @@ void UPlayerMovementComp::TryStartDash(FVector InputDirection)
 		return;
 	}
 
-	const float Now = GetWorld()->GetTimeSeconds();
+	const float Now = GetSyncedServerTime(GetWorld());
 	if (Now < NextDashAllowedTime)
 	{
 		return;
@@ -243,20 +332,31 @@ void UPlayerMovementComp::TryStartDash(FVector InputDirection)
 	{
 		ApplySlideEnd();
 	}
+	if (OwnerCharacter->bIsCrouched)
+	{
+		OwnerCharacter->UnCrouch();
+	}
 
+	// Prioritize movement input direction; only fall back to velocity or facing when no move input is given
 	FVector Dir = InputDirection;
 	Dir.Z = 0.f;
-	if (Dir.SizeSquared() < 0.01f)
+	if (Dir.SizeSquared() >= 0.01f)
 	{
-		Dir = OwnerCharacter->GetVelocity();
-		Dir.Z = 0.f;
+		Dir.Normalize();
 	}
-	if (Dir.SizeSquared() < 100.f)
+	else
 	{
-		Dir = OwnerCharacter->GetActorForwardVector();
-		Dir.Z = 0.f;
+		FVector VelDir = OwnerCharacter->GetVelocity();
+		VelDir.Z = 0.f;
+		if (VelDir.SizeSquared() >= 100.f)
+		{
+			Dir = VelDir.GetSafeNormal();
+		}
+		else
+		{
+			Dir = OwnerCharacter->GetActorForwardVector().GetSafeNormal2D();
+		}
 	}
-	Dir.Normalize();
 
 	ApplyDashStart(Dir);
 	if (!GetOwner()->HasAuthority())
@@ -267,13 +367,17 @@ void UPlayerMovementComp::TryStartDash(FVector InputDirection)
 
 void UPlayerMovementComp::Server_StartDash_Implementation(FVector DashDirection)
 {
-	if (GetWorld() == nullptr || GetWorld()->GetTimeSeconds() < NextDashAllowedTime)
+	if (GetWorld() == nullptr || GetSyncedServerTime(GetWorld()) < NextDashAllowedTime)
 	{
 		return;
 	}
 	if (CurrentMoveState == EPlayerMoveState::Sliding)
 	{
 		ApplySlideEnd();
+	}
+	if (OwnerCharacter != nullptr && OwnerCharacter->bIsCrouched)
+	{
+		OwnerCharacter->UnCrouch();
 	}
 	ApplyDashStart(DashDirection.GetSafeNormal2D());
 }
@@ -287,12 +391,13 @@ void UPlayerMovementComp::ApplyDashStart(const FVector& Direction)
 
 	ActiveDashDirection = Direction.IsNearlyZero() ? OwnerCharacter->GetActorForwardVector().GetSafeNormal2D() : Direction;
 	DashTimeRemaining = DashDuration;
-	NextDashAllowedTime = GetWorld()->GetTimeSeconds() + GetEffectiveDashCooldown();
+	NextDashAllowedTime = GetSyncedServerTime(GetWorld()) + GetEffectiveDashCooldown();
 
 	CharMoveComp->BrakingFrictionFactor = 0.f;
 	CharMoveComp->Velocity = ActiveDashDirection * DashSpeed;
 
 	SetMoveState(EPlayerMoveState::Dashing);
+	TPSAOSFeel::PlayDashSound(GetWorld(), OwnerCharacter->GetActorLocation());
 }
 
 void UPlayerMovementComp::ApplyDashEnd()
@@ -316,10 +421,14 @@ void UPlayerMovementComp::ApplyDashEnd()
 
 void UPlayerMovementComp::NotifyJumpPressed()
 {
-	// Allow jumping out of slide
+	// Allow jumping out of slide or crouch
 	if (CurrentMoveState == EPlayerMoveState::Sliding)
 	{
 		StopSlide();
+	}
+	if (bWantsCrouch || (OwnerCharacter != nullptr && OwnerCharacter->bIsCrouched))
+	{
+		SetCrouching(false);
 	}
 }
 
@@ -339,7 +448,7 @@ float UPlayerMovementComp::GetDashCooldownRemaining() const
 	{
 		return 0.f;
 	}
-	return FMath::Max(0.f, NextDashAllowedTime - GetWorld()->GetTimeSeconds());
+	return FMath::Max(0.f, NextDashAllowedTime - GetSyncedServerTime(GetWorld()));
 }
 
 float UPlayerMovementComp::GetDashCooldownRatio() const
@@ -363,13 +472,32 @@ void UPlayerMovementComp::UpdateMovementStateAndSpeed()
 		return;
 	}
 
+	// Keep Character crouch state synchronized with bWantsCrouch
+	if (OwnerCharacter != nullptr)
+	{
+		if (bWantsCrouch && !OwnerCharacter->bIsCrouched && !CharMoveComp->IsFalling())
+		{
+			OwnerCharacter->Crouch();
+		}
+		else if (!bWantsCrouch && OwnerCharacter->bIsCrouched)
+		{
+			OwnerCharacter->UnCrouch();
+		}
+	}
+
 	const float Now = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.f;
 	const bool bRecentlyFired = (Now - LastFireTime) <= FiringStateHoldTime;
 
 	EPlayerMoveState DesiredState = EPlayerMoveState::Normal;
 	float DesiredSpeed = NormalSpeed;
 
-	if (bIsAiming)
+	if (OwnerCharacter != nullptr && OwnerCharacter->bIsCrouched)
+	{
+		DesiredState = EPlayerMoveState::Crouching;
+		DesiredSpeed = bIsAiming ? FMath::Min(CrouchSpeed, AimingSpeed) : CrouchSpeed;
+		CharMoveComp->MaxWalkSpeedCrouched = DesiredSpeed;
+	}
+	else if (bIsAiming)
 	{
 		DesiredState = EPlayerMoveState::Aiming;
 		DesiredSpeed = AimingSpeed;

@@ -1,11 +1,18 @@
 #include "PlayerCombatComp.h"
 
+#include "BulletTracer.h"
+#include "CentralBoss.h"
+#include "NeutralRobot.h"
 #include "PlayerAnim.h"
 #include "PlayerMovementComp.h"
 #include "PlayerStatComp.h"
+#include "TPS_Player.h"
+#include "TPSAOSFeel.h"
+#include "TPSAOSGameState.h"
 #include "TeamInterface.h"
 #include "Camera/CameraComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/DamageEvents.h"
 #include "GameFramework/Character.h"
@@ -61,6 +68,13 @@ void UPlayerCombatComp::InitCombatReferences(UCameraComponent* InCamera, UStatic
 	ApplyActiveWeaponMesh();
 }
 
+void UPlayerCombatComp::InitExtraWeaponMeshes(USkeletalMeshComponent* InAssaultRifleMesh, UStaticMeshComponent* InKnifeMesh)
+{
+	OwnerAssaultRifleMesh = InAssaultRifleMesh;
+	OwnerKnifeMesh = InKnifeMesh;
+	ApplyActiveWeaponMesh();
+}
+
 float UPlayerCombatComp::GetEffectiveFireInterval(const FWeaponData& Weapon) const
 {
 	const float SpeedMult = (OwnerStatComp != nullptr) ? OwnerStatComp->GetAttackSpeedMultiplier() : 1.0f;
@@ -72,6 +86,13 @@ void UPlayerCombatComp::StartFire()
 	if (OwnerStatComp != nullptr && OwnerStatComp->IsDead())
 	{
 		return;
+	}
+	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			return;
+		}
 	}
 	bIsFiringHeld = true;
 	FireOnce();
@@ -183,6 +204,13 @@ void UPlayerCombatComp::Server_PerformFire_Implementation(FVector_NetQuantize Tr
 	{
 		return;
 	}
+	if (const ATPSAOSGameState* GS = GetWorld()->GetGameState<ATPSAOSGameState>())
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			return;
+		}
+	}
 
 	const FWeaponData& Weapon = WeaponSlots[ActiveSlotIndex];
 	const float Now = GetWorld()->GetTimeSeconds();
@@ -203,13 +231,22 @@ void UPlayerCombatComp::Server_PerformFire_Implementation(FVector_NetQuantize Tr
 
 	LastFireServerTime = Now;
 
+	// Server-side sanity guard: prevent wildly spoofed client TraceStart origins
+	FVector ValidStart(TraceStart);
+	const FVector MaxOrigin = OwnerCharacter->GetPawnViewLocation();
+	if (FVector::DistSquared(ValidStart, MaxOrigin) > FMath::Square(600.f))
+	{
+		ValidStart = MaxOrigin;
+	}
+	const FVector ValidDir = FVector(TraceDir).GetSafeNormal();
+
 	if (Weapon.bIsMelee)
 	{
-		ExecuteMeleeAttack(Weapon, TraceStart, TraceDir);
+		ExecuteMeleeAttack(Weapon, ValidStart, ValidDir);
 	}
 	else
 	{
-		ExecuteHitscanFire(Weapon, TraceStart, TraceDir);
+		ExecuteHitscanFire(Weapon, ValidStart, ValidDir);
 	}
 }
 
@@ -228,21 +265,50 @@ void UPlayerCombatComp::ExecuteHitscanFire(const FWeaponData& Weapon, const FVec
 	QueryParams.AddIgnoredActor(OwnerCharacter);
 	QueryParams.bReturnPhysicalMaterial = false;
 
-	FVector LastHitLoc = Start + Dir * Weapon.MaxRange;
+	// 1) Resolve crosshair aim point from camera ray (projected forward to muzzle plane so walls behind camera are ignored)
+	const FVector MuzzleLoc = GetMuzzleWorldLocation();
+	const FVector AimDir = Dir.GetSafeNormal();
+	const float ForwardToMuzzle = FMath::Max(0.f, FVector::DotProduct(MuzzleLoc - Start, AimDir));
+	const FVector AimTraceStart = Start + AimDir * ForwardToMuzzle;
+	const FVector AimTraceEnd = AimTraceStart + AimDir * Weapon.MaxRange;
+
+	FVector AimPoint = AimTraceEnd;
+	FHitResult AimHit;
+	if (GetWorld()->LineTraceSingleByChannel(AimHit, AimTraceStart, AimTraceEnd, ECC_Visibility, QueryParams))
+	{
+		AimPoint = AimHit.ImpactPoint;
+	}
+
+	// 2) Prevent barrel-clipping exploit: verify clear path from chest/shoulder root to muzzle tip
+	const FVector BarrelOrigin = OwnerCharacter->GetActorLocation() + FVector(0.f, 0.f, 52.f);
+	FHitResult BarrelObstructionHit;
+	const bool bBarrelClipped = GetWorld()->LineTraceSingleByChannel(
+		BarrelObstructionHit, BarrelOrigin, MuzzleLoc, ECC_Visibility, QueryParams);
+
+	const FVector BaseMuzzleDir = (AimPoint - MuzzleLoc).IsNearlyZero()
+		? AimDir
+		: (AimPoint - MuzzleLoc).GetSafeNormal();
+
+	TArray<FVector_NetQuantize> ShotEndPoints;
+	ShotEndPoints.Reserve(Pellets);
 	bool bAnyHit = false;
 	float TotalDamageDealt = 0.f;
 	bool bAnyHeadshot = false;
 
 	for (int32 i = 0; i < Pellets; ++i)
 	{
-		const FVector ShotDir = (HalfAngleRad > 0.f) ? FMath::VRandCone(Dir, HalfAngleRad) : Dir;
-		const FVector End = Start + ShotDir * Weapon.MaxRange;
+		const FVector ShotDir = (HalfAngleRad > 0.f) ? FMath::VRandCone(BaseMuzzleDir, HalfAngleRad) : BaseMuzzleDir;
+		const FVector End = MuzzleLoc + ShotDir * Weapon.MaxRange;
 
 		FHitResult Hit;
-		if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
+		const bool bHit = bBarrelClipped
+			? (Hit = BarrelObstructionHit, true)
+			: GetWorld()->LineTraceSingleByChannel(Hit, MuzzleLoc, End, ECC_Visibility, QueryParams);
+
+		if (bHit)
 		{
 			bAnyHit = true;
-			LastHitLoc = Hit.ImpactPoint;
+			ShotEndPoints.Add(Hit.ImpactPoint);
 
 			if (UPrimitiveComponent* HitComp = Hit.GetComponent())
 			{
@@ -255,7 +321,37 @@ void UPlayerCombatComp::ExecuteHitscanFire(const FWeaponData& Weapon, const FVec
 			AActor* HitActor = Hit.GetActor();
 			if (HitActor != nullptr && TPSAOSTeamUtils::AreEnemies(OwnerCharacter, HitActor))
 			{
-				const bool bIsHeadshot = (Hit.BoneName == FName(TEXT("head"))) && HitActor->IsA<ACharacter>();
+				bool bIsHeadshot = false;
+				const bool bCanHeadshot = HitActor->IsA<ACharacter>()
+					&& !HitActor->IsA<ACentralBoss>()
+					&& !HitActor->IsA<ANeutralRobot>();
+
+				if (bCanHeadshot)
+				{
+					const FString BoneLower = Hit.BoneName.ToString().ToLower();
+					if ((Hit.Component.IsValid() && Hit.Component->ComponentHasTag(FName(TEXT("Headshot")))) ||
+						BoneLower.Contains(TEXT("head")) || BoneLower.Contains(TEXT("neck")))
+					{
+						bIsHeadshot = true;
+					}
+					else if (const ACharacter* TargetChar = Cast<ACharacter>(HitActor))
+					{
+						if (const USkeletalMeshComponent* TargetMesh = TargetChar->GetMesh())
+						{
+							if (TargetMesh->DoesSocketExist(FName(TEXT("head"))))
+							{
+								const FVector HeadLoc = TargetMesh->GetSocketLocation(FName(TEXT("head")));
+								const FVector Impact(Hit.ImpactPoint);
+								if (FVector::Dist(Impact, HeadLoc) <= 28.f ||
+									(Impact.Z >= HeadLoc.Z - 14.f && FVector::Dist2D(Impact, HeadLoc) <= 28.f))
+								{
+									bIsHeadshot = true;
+								}
+							}
+						}
+					}
+				}
+
 				float PelletDmg = Weapon.BaseDamage * DamageMult;
 				PelletDmg = ComputeFalloffDamage(Weapon, Hit.Distance, PelletDmg);
 				if (bIsHeadshot)
@@ -264,14 +360,25 @@ void UPlayerCombatComp::ExecuteHitscanFire(const FWeaponData& Weapon, const FVec
 					bAnyHeadshot = true;
 				}
 
+				if (ATPS_Player* VictimPlayer = Cast<ATPS_Player>(HitActor))
+				{
+					const EKillSourceType Src = (Weapon.WeaponType == EWeaponType::SniperRifle) ? EKillSourceType::SniperRifle
+						: ((Weapon.WeaponType == EWeaponType::Shotgun) ? EKillSourceType::Shotgun : EKillSourceType::AssaultRifle);
+					VictimPlayer->SetLastIncomingHitContext(Src, bIsHeadshot, ShotDir);
+				}
+
 				FPointDamageEvent DmgEvent(PelletDmg, Hit, ShotDir, nullptr);
 				const float Applied = HitActor->TakeDamage(PelletDmg, DmgEvent, OwnerCharacter->GetController(), OwnerCharacter);
 				TotalDamageDealt += Applied;
 			}
 		}
+		else
+		{
+			ShotEndPoints.Add(End);
+		}
 	}
 
-	Multicast_PlayFireVisuals(LastHitLoc, bAnyHit);
+	Multicast_PlayFireVisuals(ShotEndPoints, bAnyHit, Weapon.WeaponType);
 	if (TotalDamageDealt > 0.f)
 	{
 		Client_NotifyHitMarker(TotalDamageDealt, bAnyHeadshot);
@@ -324,13 +431,20 @@ void UPlayerCombatComp::ExecuteMeleeAttack(const FWeaponData& Weapon, const FVec
 			DamagedActors.Add(HitActor);
 			ImpactPos = Hit.ImpactPoint;
 
+			if (ATPS_Player* VictimPlayer = Cast<ATPS_Player>(HitActor))
+			{
+				VictimPlayer->SetLastIncomingHitContext(EKillSourceType::Melee, false, Dir);
+			}
+
 			const float MeleeDmg = Weapon.BaseDamage * DamageMult;
 			FPointDamageEvent DmgEvent(MeleeDmg, Hit, Dir, nullptr);
 			TotalDamageDealt += HitActor->TakeDamage(MeleeDmg, DmgEvent, OwnerCharacter->GetController(), OwnerCharacter);
 		}
 	}
 
-	Multicast_PlayFireVisuals(ImpactPos, DamagedActors.Num() > 0);
+	TArray<FVector_NetQuantize> MeleePoints;
+	MeleePoints.Add(ImpactPos);
+	Multicast_PlayFireVisuals(MeleePoints, DamagedActors.Num() > 0, EWeaponType::Melee);
 	if (TotalDamageDealt > 0.f)
 	{
 		Client_NotifyHitMarker(TotalDamageDealt, false);
@@ -351,25 +465,260 @@ float UPlayerCombatComp::ComputeFalloffDamage(const FWeaponData& Weapon, float D
 	return RawDamage * FMath::Lerp(1.0f, Weapon.MinDamageFalloffRatio, Alpha);
 }
 
-void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(FVector_NetQuantize HitLocation, bool bDidHit)
+FVector UPlayerCombatComp::GetMuzzleWorldLocation() const
 {
+	const FWeaponData Active = GetActiveWeaponData();
+	if (Active.WeaponType != EWeaponType::SniperRifle && !Active.bIsMelee && OwnerAssaultRifleMesh != nullptr && OwnerAssaultRifleMesh->IsVisible())
+	{
+		if (MuzzleSocketName != NAME_None && OwnerAssaultRifleMesh->DoesSocketExist(MuzzleSocketName))
+		{
+			return OwnerAssaultRifleMesh->GetSocketLocation(MuzzleSocketName);
+		}
+		// M4 barrel tip in local skeletal mesh units (~+4.6 along +Y * 11.0 scale = ~50cm)
+		return OwnerAssaultRifleMesh->GetComponentTransform().TransformPosition(FVector(0.f, 4.6f, 0.7f));
+	}
+
+	if (OwnerWeaponMesh != nullptr)
+	{
+		if (MuzzleSocketName != NAME_None && OwnerWeaponMesh->DoesSocketExist(MuzzleSocketName))
+		{
+			return OwnerWeaponMesh->GetSocketLocation(MuzzleSocketName);
+		}
+		return OwnerWeaponMesh->GetComponentTransform().TransformPosition(FVector(0.f, 445.f, 50.5f));
+	}
+
+	if (OwnerCharacter != nullptr)
+	{
+		return OwnerCharacter->GetPawnViewLocation()
+			+ OwnerCharacter->GetActorForwardVector() * 55.f
+			+ OwnerCharacter->GetActorRightVector() * 16.f
+			- FVector(0.f, 0.f, 10.f);
+	}
+
+	return FVector::ZeroVector;
+}
+
+void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponType WeaponType) const
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || HitLocations.Num() == 0)
+	{
+		return;
+	}
+
+	const FVector MuzzleLoc = GetMuzzleWorldLocation();
+	const FVector AimForward = (OwnerCamera != nullptr)
+		? OwnerCamera->GetForwardVector()
+		: (OwnerCharacter != nullptr ? OwnerCharacter->GetActorForwardVector() : FVector::ForwardVector);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	const bool bIsSniper = (WeaponType == EWeaponType::SniperRifle);
+	const bool bIsShotgun = (WeaponType == EWeaponType::Shotgun);
+
+	const FLinearColor TracerCol = bIsSniper ? SniperTracerColor : RifleTracerColor;
+	const FLinearColor CoreCol = bIsSniper
+		? FLinearColor(0.88f, 0.98f, 1.0f, 1.0f)
+		: FLinearColor(1.0f, 0.96f, 0.86f, 1.0f);
+
+	const float Radius = bIsSniper ? 3.0f : (bIsShotgun ? 1.6f : 2.2f);
+	const float Emissive = bIsSniper ? 65.f : (bIsShotgun ? 38.f : 45.f);
+	const float FlashDuration = bIsSniper ? 0.16f : (bIsShotgun ? 0.13f : 0.14f);
+
+	for (int32 i = 0; i < HitLocations.Num(); ++i)
+	{
+		const FVector EndLoc(HitLocations[i]);
+		FVector StartLoc = MuzzleLoc;
+
+		// Prevent backward-flipping tracers when firing point-blank into geometry behind the muzzle
+		const FVector ToEnd = EndLoc - StartLoc;
+		if (ToEnd.SizeSquared() < 625.f)
+		{
+			continue;
+		}
+		if (FVector::DotProduct(ToEnd.GetSafeNormal(), AimForward) < 0.1f)
+		{
+			continue;
+		}
+
+		if (ABulletTracer* Flash = World->SpawnActor<ABulletTracer>(ABulletTracer::StaticClass(), StartLoc, FRotator::ZeroRotator, SpawnParams))
+		{
+			Flash->InitTracer(
+				StartLoc,
+				EndLoc,
+				TracerCol,
+				CoreCol,
+				60000.f,
+				1000.f,
+				Radius,
+				Emissive,
+				FlashDuration,
+				false,
+				(i == 0)
+			);
+		}
+
+		// Sniper shots also leave a subtle lingering ionized vapor line that smoothly fades out
+		if (bIsSniper)
+		{
+			if (ABulletTracer* Vapor = World->SpawnActor<ABulletTracer>(ABulletTracer::StaticClass(), StartLoc, FRotator::ZeroRotator, SpawnParams))
+			{
+				Vapor->InitTracer(
+					StartLoc,
+					EndLoc,
+					TracerCol,
+					FLinearColor(0.75f, 0.94f, 1.0f, 1.0f),
+					60000.f,
+					1000.f,
+					1.6f,
+					16.f,
+					0.55f,
+					true,
+					false
+				);
+			}
+		}
+	}
+}
+
+void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType)
+{
+	UWorld* World = GetWorld();
 	if (OwnerCharacter != nullptr && OwnerCharacter->GetMesh() != nullptr)
 	{
 		if (UPlayerAnim* Anim = Cast<UPlayerAnim>(OwnerCharacter->GetMesh()->GetAnimInstance()))
 		{
-			Anim->PlayFireAnimation();
+			if (WeaponType == EWeaponType::Melee)
+			{
+				Anim->PlayMeleeSlashAnimation();
+			}
+			else
+			{
+				Anim->PlayFireAnimation();
+			}
 		}
 	}
 
-	if (bDidHit && ImpactEffect != nullptr && GetWorld() != nullptr)
+	const bool bIsLocal = (OwnerCharacter != nullptr && OwnerCharacter->IsLocallyControlled());
+	const FVector MuzzleLoc = GetMuzzleWorldLocation();
+	const FRotator FacingRot = (OwnerCamera != nullptr)
+		? OwnerCamera->GetComponentRotation()
+		: (OwnerCharacter != nullptr ? OwnerCharacter->GetActorRotation() : FRotator::ZeroRotator);
+
+	if (WeaponType == EWeaponType::Melee)
 	{
-		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), ImpactEffect, HitLocation);
+		const FVector Origin = (OwnerCharacter != nullptr) ? (OwnerCharacter->GetActorLocation() + FVector(0.f, 0.f, 35.f)) : MuzzleLoc;
+		const FVector HitPos = (HitLocations.Num() > 0) ? FVector(HitLocations[0]) : (Origin + FacingRot.Vector() * 140.f);
+		TPSAOSFeel::PlayMeleeSwing(World, Origin, FacingRot, bDidHit, HitPos);
+
+		if (bIsLocal)
+		{
+			if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
+			{
+				TPSPlayer->TriggerCameraShake(bDidHit ? 0.42f : 0.16f, bDidHit ? 0.16f : 0.10f);
+			}
+		}
+		return;
+	}
+
+	// Firearm muzzle flash + spatial gunfire audio
+	TPSAOSFeel::PlayWeaponFire(World, WeaponType, MuzzleLoc, FacingRot, bIsLocal);
+
+	// Crisp weapon recoil & subtle camera shake for local shooter
+	if (bIsLocal)
+	{
+		if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
+		{
+			const bool bAiming = TPSPlayer->IsAiming();
+			const float AimScale = bAiming ? 0.65f : 1.0f;
+			if (WeaponType == EWeaponType::SniperRifle)
+			{
+				TPSPlayer->TriggerCameraShake(0.55f * AimScale, 0.22f);
+				TPSPlayer->AddControllerPitchInput(-1.15f * AimScale);
+				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.22f, 0.22f) * AimScale);
+			}
+			else if (WeaponType == EWeaponType::Shotgun)
+			{
+				TPSPlayer->TriggerCameraShake(0.48f * AimScale, 0.18f);
+				TPSPlayer->AddControllerPitchInput(-0.95f * AimScale);
+				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.28f, 0.28f) * AimScale);
+			}
+			else // AssaultRifle
+			{
+				TPSPlayer->TriggerCameraShake(0.14f * AimScale, 0.08f);
+				TPSPlayer->AddControllerPitchInput(-0.26f * AimScale);
+				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.10f, 0.10f) * AimScale);
+			}
+		}
+	}
+
+	if (bEnableBulletTracers)
+	{
+		SpawnBulletTracers(HitLocations, WeaponType);
+	}
+
+	// Surface/target-aware impact VFX & SFX (capped at 4 impacts per shot for Niagara/Cascade budget)
+	if (bDidHit && HitLocations.Num() > 0 && World != nullptr)
+	{
+		const int32 MaxImpacts = FMath::Min(HitLocations.Num(), 4);
+		for (int32 i = 0; i < MaxImpacts; ++i)
+		{
+			const FVector ImpactLoc(HitLocations[i]);
+			const FVector IncomingDir = (ImpactLoc - MuzzleLoc).GetSafeNormal();
+			const FVector ApproxNormal = -IncomingDir;
+
+			// Classify impact surface locally (lightweight small overlap/trace check)
+			ETPSImpactSurface Surface = ETPSImpactSurface::Concrete;
+			FCollisionQueryParams SurfaceParams;
+			SurfaceParams.AddIgnoredActor(OwnerCharacter);
+			FHitResult SurfHit;
+			if (World->LineTraceSingleByChannel(SurfHit, ImpactLoc - IncomingDir * 24.f, ImpactLoc + IncomingDir * 24.f, ECC_Visibility, SurfaceParams))
+			{
+				AActor* HitAct = SurfHit.GetActor();
+				if (HitAct != nullptr)
+				{
+					const FString ClassName = HitAct->GetClass()->GetName();
+					if (HitAct->IsA<ACharacter>() || ClassName.Contains(TEXT("Minion")) || ClassName.Contains(TEXT("Boss")) || ClassName.Contains(TEXT("NeutralRobot")))
+					{
+						Surface = ETPSImpactSurface::EnemyBody;
+					}
+					else if (ClassName.Contains(TEXT("Turret")) || ClassName.Contains(TEXT("ProductionCore")))
+					{
+						Surface = ETPSImpactSurface::Metal;
+					}
+					else if (SurfHit.GetComponent() != nullptr)
+					{
+						const FString CompName = SurfHit.GetComponent()->GetName();
+						if (CompName.Contains(TEXT("Shield")))
+						{
+							Surface = ETPSImpactSurface::Shield;
+						}
+						else if (CompName.Contains(TEXT("Metal")) || CompName.Contains(TEXT("Container")) || CompName.Contains(TEXT("Tower")) || CompName.Contains(TEXT("Truck")) || CompName.Contains(TEXT("Gantry")))
+						{
+							Surface = ETPSImpactSurface::Metal;
+						}
+					}
+				}
+				TPSAOSFeel::PlayBulletImpact(World, ImpactLoc, SurfHit.ImpactNormal, Surface);
+			}
+			else
+			{
+				TPSAOSFeel::PlayBulletImpact(World, ImpactLoc, ApproxNormal, Surface);
+			}
+
+			if (ImpactEffect != nullptr && i == 0)
+			{
+				UGameplayStatics::SpawnEmitterAtLocation(World, ImpactEffect, ImpactLoc);
+			}
+		}
 	}
 }
 
 void UPlayerCombatComp::Client_NotifyHitMarker_Implementation(float DamageDealt, bool bIsHeadshot)
 {
 	OnHitMarker.Broadcast(DamageDealt, bIsHeadshot);
+	TPSAOSFeel::PlayHitMarkerSound(GetWorld(), bIsHeadshot, false);
 }
 
 void UPlayerCombatComp::StartReload()
@@ -409,6 +758,10 @@ void UPlayerCombatComp::Server_StartReload_Implementation()
 
 	bIsReloading = true;
 	OnReloadStateChanged.Broadcast(true);
+	if (OwnerCharacter != nullptr)
+	{
+		TPSAOSFeel::PlayReloadSound(GetWorld(), OwnerCharacter->GetActorLocation(), false);
+	}
 
 	GetWorld()->GetTimerManager().SetTimer(
 		ReloadTimerHandle,
@@ -433,6 +786,10 @@ void UPlayerCombatComp::FinishReload()
 		OnAmmoChanged.Broadcast(ActiveSlotIndex, SlotAmmo[ActiveSlotIndex], WeaponSlots[ActiveSlotIndex].MaxAmmo);
 	}
 	OnReloadStateChanged.Broadcast(false);
+	if (OwnerCharacter != nullptr)
+	{
+		TPSAOSFeel::PlayReloadSound(GetWorld(), OwnerCharacter->GetActorLocation(), true);
+	}
 }
 
 void UPlayerCombatComp::SwitchWeaponSlot(int32 NewSlotIndex)
@@ -471,6 +828,10 @@ void UPlayerCombatComp::Server_SwitchWeaponSlot_Implementation(int32 NewSlotInde
 	ApplyActiveWeaponMesh();
 	OnWeaponSwitched.Broadcast(ActiveSlotIndex, WeaponSlots[ActiveSlotIndex]);
 	OnAmmoChanged.Broadcast(ActiveSlotIndex, GetCurrentAmmo(), GetMaxAmmo());
+	if (OwnerCharacter != nullptr)
+	{
+		TPSAOSFeel::PlayWeaponSwitchSound(GetWorld(), OwnerCharacter->GetActorLocation());
+	}
 }
 
 void UPlayerCombatComp::RefillAllAmmo()
@@ -533,12 +894,34 @@ float UPlayerCombatComp::GetCurrentAimFOV() const
 
 void UPlayerCombatComp::ApplyActiveWeaponMesh()
 {
-	if (OwnerWeaponMesh != nullptr && WeaponSlots.IsValidIndex(ActiveSlotIndex))
+	if (!WeaponSlots.IsValidIndex(ActiveSlotIndex))
 	{
-		if (WeaponSlots[ActiveSlotIndex].WeaponMesh != nullptr)
+		return;
+	}
+
+	const FWeaponData& Active = WeaponSlots[ActiveSlotIndex];
+	const bool bIsMelee = Active.bIsMelee || (Active.WeaponType == EWeaponType::Melee);
+	const bool bIsSniper = (Active.WeaponType == EWeaponType::SniperRifle);
+	const bool bIsRifle = !bIsMelee && !bIsSniper;
+
+	if (OwnerAssaultRifleMesh != nullptr)
+	{
+		OwnerAssaultRifleMesh->SetVisibility(bIsRifle, true);
+	}
+	if (OwnerKnifeMesh != nullptr)
+	{
+		OwnerKnifeMesh->SetVisibility(bIsMelee, true);
+	}
+	if (OwnerWeaponMesh != nullptr)
+	{
+		if (Active.WeaponMesh != nullptr)
 		{
-			OwnerWeaponMesh->SetStaticMesh(WeaponSlots[ActiveSlotIndex].WeaponMesh);
+			OwnerWeaponMesh->SetStaticMesh(Active.WeaponMesh);
 		}
+		// SniperMesh is shown only on Sniper slot (or as fallback if M4 mesh failed to load)
+		// Preserve Blueprint's configured RelativeScale3D (0.14) untouched
+		const bool bShowSniper = bIsSniper || (bIsRifle && OwnerAssaultRifleMesh == nullptr);
+		OwnerWeaponMesh->SetVisibility(bShowSniper, true);
 	}
 }
 
@@ -550,6 +933,10 @@ void UPlayerCombatComp::OnRep_ActiveSlotIndex()
 		OnWeaponSwitched.Broadcast(ActiveSlotIndex, WeaponSlots[ActiveSlotIndex]);
 		OnAmmoChanged.Broadcast(ActiveSlotIndex, GetCurrentAmmo(), GetMaxAmmo());
 	}
+	if (OwnerCharacter != nullptr)
+	{
+		TPSAOSFeel::PlayWeaponSwitchSound(GetWorld(), OwnerCharacter->GetActorLocation());
+	}
 }
 
 void UPlayerCombatComp::OnRep_SlotAmmo()
@@ -560,4 +947,8 @@ void UPlayerCombatComp::OnRep_SlotAmmo()
 void UPlayerCombatComp::OnRep_IsReloading()
 {
 	OnReloadStateChanged.Broadcast(bIsReloading);
+	if (OwnerCharacter != nullptr)
+	{
+		TPSAOSFeel::PlayReloadSound(GetWorld(), OwnerCharacter->GetActorLocation(), !bIsReloading);
+	}
 }

@@ -35,6 +35,15 @@ public:
 	void SetTeam(ETeamType NewTeam) { Team = NewTeam; }
 
 	void AddKill() { Kills++; }
-	void AddDeath() { Deaths++; }
+	void AddDeath() { Deaths++; CurrentKillStreak = 0; MultiKillCount = 0; }
 	void AddAssist() { Assists++; }
+
+	/** Kill streak (resets on death) & time-windowed multi-kill (appended at end) */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Streak")
+	int32 CurrentKillStreak = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Match|Streak")
+	int32 MultiKillCount = 0;
+
+	float LastPlayerKillTime = -100.f;
 };

@@ -7,6 +7,7 @@
 #include "TeamInterface.h"
 #include "TPS_Player.generated.h"
 
+class ADirectionalLight;
 class UInputMappingContext;
 class UInputAction;
 class UMaterialInstanceDynamic;
@@ -14,6 +15,8 @@ class UPointLightComponent;
 class UPlayerMovementComp;
 class UPlayerCombatComp;
 class UPlayerStatComp;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnKillConfirmed, const FKillConfirmData&, ConfirmData);
 
 UCLASS()
 class MIDDLE_TEST_API ATPS_Player : public ACharacter, public ITeamInterface
@@ -78,6 +81,32 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|BuffEffects")
 	UStaticMeshComponent* BarrierAuraRingMesh = nullptr;
 
+	/** Soft self-ambient fill light that smoothly fades in when entering dark/shadowed areas */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Lighting")
+	UPointLightComponent* DarkZoneAmbientLight = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DarkZone")
+	bool bEnableDarkZoneAmbientLight = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DarkZone")
+	float DarkZoneLightMaxIntensity = 12.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DarkZone")
+	float DarkZoneLightRadius = 560.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DarkZone")
+	float DarkZoneFadeSpeed = 4.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DarkZone")
+	FLinearColor DarkZoneLightColor = FLinearColor(0.84f, 0.91f, 1.0f);
+
+	UPROPERTY(Transient)
+	TWeakObjectPtr<ADirectionalLight> CachedSunLight;
+
+	float DarkZoneProbeTimer = 0.f;
+	float TargetDarknessFactor = 0.f;
+	float CurrentDarknessFactor = 0.f;
+
 	UPROPERTY(Transient)
 	UMaterialInstanceDynamic* OverloadAuraMID = nullptr;
 
@@ -117,6 +146,8 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
 	UInputAction* sprintAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
+	UInputAction* crouchAction = nullptr;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
 	UInputAction* slideAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input")
 	UInputAction* dashAction = nullptr;
@@ -132,6 +163,70 @@ protected:
 	float timer = 0.15f;
 	float timeAcc = 0.15f;
 
+	/** Sprint & Dash acceleration camera feel (FOV boost + subtle pull-back + HUD speed lines driver) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float BaseFOV = 90.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintFOVBoost = 6.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float DashFOVBoost = 10.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float FOVInterpSpeed = 7.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float BaseArmLength = 320.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintArmLengthBoost = 12.f;
+
+	/** Subtle tactical sprint camera bob & strafe roll tilt */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintBobFrequency = 11.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintBobAmplitudeZ = 2.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintBobAmplitudeY = 1.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float MaxStrafeTiltDeg = 1.6f;
+
+	/** Subtle lens post-process while sprinting / dashing (blend weight = 0 when idle/aiming) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintVignetteIntensity = 0.62f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float DashVignetteIntensity = 0.72f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float SprintChromaticAberration = 0.30f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|SprintEffect")
+	float DashChromaticAberration = 1.60f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Camera|SprintEffect")
+	float SprintEffectIntensity = 0.f;
+
+	float SprintBobPhase = 0.f;
+	float CurrentCameraRoll = 0.f;
+	float DashLensPulse = 0.f;
+
+	/** Tactical green Night Vision Goggles state (toggled with N key) */
+	UPROPERTY(BlueprintReadOnly, Category = "Player|NightVision")
+	bool bNightVisionActive = false;
+
+	float NightVisionAlpha = 0.f;
+
+	/** Damped seismic / explosion camera shake state */
+	float CameraShakeTimeRemaining = 0.f;
+	float CameraShakeDuration = 0.f;
+	float CameraShakeIntensity = 0.f;
+	float CameraShakeSeed = 0.f;
+
 	FVector2D CachedMoveInput = FVector2D::ZeroVector;
 
 protected:
@@ -146,9 +241,12 @@ protected:
 
 	void UpdateAimWidgets();
 	void UpdateBuffAuraEffects(float DeltaTime);
+	void UpdateDarkZoneAmbientLight(float DeltaTime);
+	float ProbeLocalDarknessFactor();
 
 public:
 	void Move(const FInputActionValue& Value);
+	void StopMove(const FInputActionValue& Value);
 	void Look(const FInputActionValue& Value);
 
 	void MoveForward(float AxisValue);
@@ -165,8 +263,19 @@ public:
 
 	void StartSprinting();
 	void StopSprinting();
+	void StartCrouching();
+	void StopCrouching();
 	void StartSlide();
 	void StopSlide();
+
+	UFUNCTION(BlueprintCallable, Category = "Player|NightVision")
+	void ToggleNightVision();
+
+	UFUNCTION(BlueprintPure, Category = "Player|NightVision")
+	bool IsNightVisionActive() const { return bNightVisionActive; }
+
+	UFUNCTION(BlueprintCallable, Category = "Player|Camera")
+	void TriggerCameraShake(float Intensity, float Duration);
 	void TriggerDash();
 	void TriggerReload();
 	void SelectWeaponSlot1();
@@ -179,6 +288,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Combat")
 	bool IsAiming() const { return isAimming; }
 
+	UFUNCTION(BlueprintPure, Category = "Camera|SprintEffect")
+	float GetSprintEffectIntensity() const { return SprintEffectIntensity; }
+
+	UFUNCTION(BlueprintPure, Category = "Lighting|DarkZone")
+	float GetCurrentDarknessFactor() const { return CurrentDarknessFactor; }
+
 	/*사용자 컴포넌트*/
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -189,4 +304,84 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UPlayerStatComp* playerStatComponent = nullptr;
+
+	/* PUBG-style Q/E Lean (appended at end to preserve existing field offsets) */
+public:
+	void StartLeanLeft();
+	void StopLeanLeft();
+	void StartLeanRight();
+	void StopLeanRight();
+
+	UFUNCTION(Server, Unreliable)
+	void Server_SetLeanTarget(float NewTargetLean);
+
+	UFUNCTION(BlueprintPure, Category = "Player|Lean")
+	float GetCurrentLeanAlpha() const { return CurrentLeanAlpha; }
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player|Lean")
+	float LeanCameraRollDeg = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player|Lean")
+	float LeanRightSocketOffsetY = 120.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player|Lean")
+	float LeanLeftSocketOffsetY = -80.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player|Lean")
+	float LeanSocketDropZ = 10.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Player|Lean")
+	float LeanInterpSpeed = 12.0f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Player|Lean")
+	float TargetLeanAlpha = 0.f;
+
+	/* Combat feedback & directional damage indicator (appended at end) */
+	UFUNCTION(Client, Unreliable)
+	void Client_NotifyDamaged(float DamageAmount, FVector_NetQuantize AttackerLocation);
+
+	float GetLastDamageTime() const { return LastDamageClientTime; }
+	FVector GetLastDamageOrigin() const { return LastDamageOrigin; }
+	float GetLastDamageStrength() const { return LastDamageStrength; }
+
+	/** Force-reset NVG, ADS, special camera post-process, widgets, and combat input for Match-End Cinematic */
+	UFUNCTION(BlueprintCallable, Category = "Match|EndCinematic")
+	void ForceResetForEndCinematic();
+
+	bool IsEndCinematicLocked() const;
+
+	UPROPERTY(Transient)
+	class USkeletalMeshComponent* AssaultRifleMesh = nullptr;
+
+	UPROPERTY(Transient)
+	class UStaticMeshComponent* KnifeMesh = nullptr;
+
+	/** Server-authoritative kill confirmation & death context (appended at end) */
+	UPROPERTY(BlueprintAssignable, Category = "Combat|KillFeed")
+	FOnKillConfirmed OnKillConfirmed;
+
+	UFUNCTION(Client, Reliable)
+	void Client_NotifyKillConfirmed(const FKillConfirmData& ConfirmData);
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_OnRagdollDeath(FVector_NetQuantize DeathImpulse, bool bHeadshotKill, bool bMeleeKill);
+
+	void SetLastIncomingHitContext(EKillSourceType InSource, bool bInHeadshot, const FVector& InHitDir);
+	EKillSourceType GetLastHitWeaponSource() const { return LastHitWeaponSource; }
+	bool WasLastHitHeadshot() const { return bLastHitWasHeadshot; }
+	FVector GetLastHitDirection() const { return LastHitDirection; }
+
+private:
+	float CurrentLeanAlpha = 0.f;
+	bool bLeanLeftHeld = false;
+	bool bLeanRightHeld = false;
+	float FootstepDistAccum = 0.f;
+	float LastDamageClientTime = -10.f;
+	FVector LastDamageOrigin = FVector::ZeroVector;
+	float LastDamageStrength = 0.f;
+	EKillSourceType LastHitWeaponSource = EKillSourceType::Environment;
+	bool bLastHitWasHeadshot = false;
+	FVector LastHitDirection = FVector::ForwardVector;
+	FVector DefaultMeshRelLoc = FVector(0.f, 0.f, -89.f);
+	FRotator DefaultMeshRelRot = FRotator(0.f, -90.f, 0.f);
 };

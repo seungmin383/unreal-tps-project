@@ -1,5 +1,6 @@
 #include "LobbyWidget.h"
 
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
 #include "TPS_Player.h"
@@ -50,7 +51,7 @@ TSharedRef<SWidget> ULobbyWidget::RebuildWidget()
 
 		// Title
 		UTextBlock* TitleText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleText"));
-		TitleText->SetText(FText::FromString(TEXT("SIEGE ARENA")));
+		TitleText->SetText(FText::FromString(TEXT("SECTOR-09")));
 		TitleText->SetJustification(ETextJustify::Center);
 		TitleText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.97f, 1.0f, 1.0f)));
 		{
@@ -66,7 +67,7 @@ TSharedRef<SWidget> ULobbyWidget::RebuildWidget()
 
 		// Subtitle
 		UTextBlock* SubText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("SubText"));
-		SubText->SetText(FText::FromString(TEXT("TPS · AOS BATTLEGROUND")));
+		SubText->SetText(FText::FromString(TEXT("TACTICAL TPS · AOS BATTLEGROUND")));
 		SubText->SetJustification(ETextJustify::Center);
 		SubText->SetColorAndOpacity(FSlateColor(FLinearColor(0.55f, 0.75f, 0.95f, 1.0f)));
 		{
@@ -221,6 +222,7 @@ void ULobbyWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 
 void ULobbyWidget::HandleFindMatchClicked()
 {
+	TPSAOSFeel::PlayUIClick(GetWorld(), true);
 	const UWorld* World = GetWorld();
 	const ATPSAOSGameState* GS = World ? World->GetGameState<ATPSAOSGameState>() : nullptr;
 	const bool bCurrentlySearching = (GS != nullptr) && GS->bIsMatchmaking;
@@ -257,6 +259,7 @@ void ULobbyWidget::HandleFindMatchClicked()
 
 void ULobbyWidget::HandlePracticeClicked()
 {
+	TPSAOSFeel::PlayUIClick(GetWorld(), true);
 	const UWorld* World = GetWorld();
 	if (APlayerController* PC = GetOwningPlayer())
 	{

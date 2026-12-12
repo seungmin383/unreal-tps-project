@@ -8,14 +8,18 @@
 #include "PlayerCombatComp.h"
 #include "PlayerMovementComp.h"
 #include "PlayerStatComp.h"
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/LocalPlayer.h"
+#include "EngineUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -44,11 +48,21 @@ ATPS_Player::ATPS_Player()
 		GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 		GetMesh()->SetReceivesDecals(false);
+		GetMesh()->SetRenderCustomDepth(true);
+		GetMesh()->SetCustomDepthStencilValue(1);
 	}
 
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
 		Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->GetNavAgentPropertiesRef().bCanCrouch = true;
+		MoveComp->SetCrouchedHalfHeight(56.f);
+		MoveComp->MaxWalkSpeedCrouched = 320.f;
+		MoveComp->bCanWalkOffLedgesWhenCrouching = true;
 	}
 
 	springArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("SpringArm"));
@@ -76,6 +90,8 @@ ATPS_Player::ATPS_Player()
 		sniperMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
 		sniperMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		sniperMesh->SetReceivesDecals(false);
+		sniperMesh->SetRenderCustomDepth(true);
+		sniperMesh->SetCustomDepthStencilValue(1);
 
 		ConstructorHelpers::FObjectFinder<UStaticMesh> tempSniperMesh(
 			TEXT("/Script/Engine.StaticMesh'/Game/Asset/SniperGun/sniper11.sniper11'"));
@@ -161,6 +177,22 @@ ATPS_Player::ATPS_Player()
 		BarrierAuraRingMesh->SetVisibility(false);
 	}
 
+	// Dynamic self-ambient fill light for dark/shadowed/indoor zones
+	DarkZoneAmbientLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("DarkZoneAmbientLight"));
+	if (DarkZoneAmbientLight != nullptr)
+	{
+		DarkZoneAmbientLight->SetupAttachment(RootComponent);
+		DarkZoneAmbientLight->SetRelativeLocation(FVector(0.f, 0.f, 48.f));
+		DarkZoneAmbientLight->SetLightColor(DarkZoneLightColor);
+		DarkZoneAmbientLight->SetUseInverseSquaredFalloff(false);
+		DarkZoneAmbientLight->SetLightFalloffExponent(2.0f);
+		DarkZoneAmbientLight->SetIntensity(0.f);
+		DarkZoneAmbientLight->SetAttenuationRadius(DarkZoneLightRadius);
+		DarkZoneAmbientLight->SetSourceRadius(45.f);
+		DarkZoneAmbientLight->SetCastShadows(false);
+		DarkZoneAmbientLight->SetVisibility(false);
+	}
+
 	// Auto-load default Enhanced Input assets so WASD/MouseLook/Jump work out of the box
 	static ConstructorHelpers::FObjectFinder<UInputMappingContext> IMCDefaultFinder(TEXT("/Game/Input/IMC_Default.IMC_Default"));
 	if (IMCDefaultFinder.Succeeded())
@@ -193,11 +225,26 @@ void ATPS_Player::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ATPS_Player, Team);
+	DOREPLIFETIME(ATPS_Player, TargetLeanAlpha);
 }
 
 void ATPS_Player::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// Self-heal component pointers in case Blueprint CDO reinstancing (Live Coding) cleared serialized references
+	if (playerStatComponent == nullptr)
+	{
+		playerStatComponent = FindComponentByClass<UPlayerStatComp>();
+	}
+	if (playerMovementComponent == nullptr)
+	{
+		playerMovementComponent = FindComponentByClass<UPlayerMovementComp>();
+	}
+	if (playerCombatComponent == nullptr)
+	{
+		playerCombatComponent = FindComponentByClass<UPlayerCombatComp>();
+	}
 
 	if (playerCombatComponent != nullptr)
 	{
@@ -220,7 +267,20 @@ void ATPS_Player::BeginPlay()
 	}
 	if (GetMesh() != nullptr)
 	{
+		DefaultMeshRelLoc = GetMesh()->GetRelativeLocation();
+		DefaultMeshRelRot = GetMesh()->GetRelativeRotation();
 		GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
+
+	// Smoothly walk up steep/scaled stairs and ledges just by holding Forward (W)
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->MaxStepHeight = 68.f;
+		MoveComp->SetWalkableFloorAngle(58.f);
+		MoveComp->bUseFlatBaseForFloorChecks = true;
+		MoveComp->PerchRadiusThreshold = 15.f;
+		MoveComp->PerchAdditionalHeight = 40.f;
+		MoveComp->bMaintainHorizontalGroundVelocity = true;
 	}
 
 	if (springArm != nullptr)
@@ -266,14 +326,76 @@ void ATPS_Player::BeginPlay()
 		jumpAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/Actions/IA_Jump.IA_Jump"));
 	}
 
-	// Prevent turret range decals from painting onto player body or weapon
+	// Prevent turret range decals from painting onto player body or weapon,
+	// and mark player body/weapon in CustomDepth so Deferred Post-Process outlines exclude the player
 	if (GetMesh() != nullptr)
 	{
 		GetMesh()->SetReceivesDecals(false);
+		GetMesh()->SetRenderCustomDepth(true);
+		GetMesh()->SetCustomDepthStencilValue(1);
 	}
 	if (sniperMesh != nullptr)
 	{
 		sniperMesh->SetReceivesDecals(false);
+		sniperMesh->SetRenderCustomDepth(true);
+		sniperMesh->SetCustomDepthStencilValue(1);
+	}
+
+	// Create and attach M4 Assault Rifle (Slot 1) and Combat Knife (Slot 3) to hand_rSocket
+	if (GetMesh() != nullptr)
+	{
+		if (AssaultRifleMesh == nullptr)
+		{
+			AssaultRifleMesh = NewObject<USkeletalMeshComponent>(this, TEXT("AssaultRifleMesh"));
+			if (AssaultRifleMesh != nullptr)
+			{
+				AssaultRifleMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
+				AssaultRifleMesh->RegisterComponent();
+				AssaultRifleMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				AssaultRifleMesh->SetReceivesDecals(false);
+				AssaultRifleMesh->SetRenderCustomDepth(true);
+				AssaultRifleMesh->SetCustomDepthStencilValue(1);
+				if (USkeletalMesh* M4Skm = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Fab/FREE_M4_Assault_Rifle_-_Game_Ready_Rigged_PBR/ar_m4_gameready_pack/SkeletalMeshes/ar_m4_gameready_pack.ar_m4_gameready_pack")))
+				{
+					AssaultRifleMesh->SetSkeletalMeshAsset(M4Skm);
+				}
+				// Align M4 with SniperMesh's Blueprint-tuned hand_rSocket orientation (Pitch=22.91, Yaw=73.07, Roll=6.55)
+				const FRotator RifleHandRot = (sniperMesh != nullptr)
+					? sniperMesh->GetRelativeRotation()
+					: FRotator(22.91f, 73.07f, 6.55f);
+				AssaultRifleMesh->SetRelativeLocation(FVector(-14.f, 4.f, -2.f));
+				AssaultRifleMesh->SetRelativeRotation(RifleHandRot);
+				AssaultRifleMesh->SetRelativeScale3D(FVector(11.0f, 11.0f, 11.0f));
+			}
+		}
+
+		if (KnifeMesh == nullptr)
+		{
+			KnifeMesh = NewObject<UStaticMeshComponent>(this, TEXT("KnifeMesh"));
+			if (KnifeMesh != nullptr)
+			{
+				KnifeMesh->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
+				KnifeMesh->RegisterComponent();
+				KnifeMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				KnifeMesh->SetReceivesDecals(false);
+				KnifeMesh->SetRenderCustomDepth(true);
+				KnifeMesh->SetCustomDepthStencilValue(1);
+				if (UStaticMesh* KnifeSM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Fab/Combat_Knife/knife/StaticMeshes/knife.knife")))
+				{
+					KnifeMesh->SetStaticMesh(KnifeSM);
+				}
+				// Knife raw bounds are 432.5 units along +X -> scale 0.075 (~32cm), aligned cleanly in right hand
+				KnifeMesh->SetRelativeLocation(FVector(-4.f, 4.f, 0.f));
+				KnifeMesh->SetRelativeRotation(FRotator(0.f, 163.f, 0.f));
+				KnifeMesh->SetRelativeScale3D(FVector(0.075f, 0.075f, 0.075f));
+				KnifeMesh->SetVisibility(false, true);
+			}
+		}
+
+		if (playerCombatComponent != nullptr)
+		{
+			playerCombatComponent->InitExtraWeaponMeshes(AssaultRifleMesh, KnifeMesh);
+		}
 	}
 
 	// Dual-layer rising flame-like Ki aura (open cylinder via shader cap mask)
@@ -316,6 +438,29 @@ void ATPS_Player::BeginPlay()
 	{
 		BarrierAuraLight->SetVisibility(false);
 	}
+	if (DarkZoneAmbientLight != nullptr)
+	{
+		DarkZoneAmbientLight->SetLightColor(DarkZoneLightColor);
+		DarkZoneAmbientLight->SetUseInverseSquaredFalloff(false);
+		DarkZoneAmbientLight->SetLightFalloffExponent(2.0f);
+		DarkZoneAmbientLight->SetAttenuationRadius(DarkZoneLightRadius);
+		DarkZoneAmbientLight->SetSourceRadius(45.f);
+		DarkZoneAmbientLight->SetCastShadows(false);
+		DarkZoneAmbientLight->SetIntensity(0.f);
+		DarkZoneAmbientLight->SetVisibility(false);
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		{
+			CachedSunLight = *It;
+			break;
+		}
+	}
+	DarkZoneProbeTimer = 0.f;
+	TargetDarknessFactor = 0.f;
+	CurrentDarknessFactor = 0.f;
 
 	if (IsLocallyControlled())
 	{
@@ -399,15 +544,303 @@ void ATPS_Player::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (camera != nullptr && timeAcc < timer)
+	// Dynamic sprint/dash acceleration intensity, FOV boost, and subtle camera arm pull-back
+	float TargetSprintIntensity = 0.f;
+	bool bIsDashingNow = false;
+	if (playerMovementComponent != nullptr && IsAlive_Implementation() && !isAimming)
 	{
-		timeAcc += DeltaTime;
-		const float t = FMath::Clamp(timeAcc / timer, 0.f, 1.f);
-		const float currentFov = FMath::Lerp(startFov, targetFov, t);
-		camera->SetFieldOfView(currentFov);
+		bIsDashingNow = playerMovementComponent->IsDashing();
+		if (bIsDashingNow)
+		{
+			TargetSprintIntensity = 1.35f;
+		}
+		else if (playerMovementComponent->IsSprinting())
+		{
+			const float Speed2D = GetVelocity().Size2D();
+			if (Speed2D > 180.f)
+			{
+				const float SprintRef = FMath::Max(1.f, playerMovementComponent->SprintSpeed);
+				const float SpeedRatio = FMath::Clamp(Speed2D / SprintRef, 0.f, 1.f);
+				// Smooth ease-out curve so acceleration kicks in noticeably as soon as you start sprinting
+				TargetSprintIntensity = FMath::Clamp(0.25f + 0.75f * SpeedRatio, 0.f, 1.f);
+			}
+		}
+	}
+
+	const float IntensityRate = (TargetSprintIntensity > SprintEffectIntensity) ? 8.5f : 11.0f;
+	SprintEffectIntensity = FMath::FInterpTo(SprintEffectIntensity, TargetSprintIntensity, DeltaTime, IntensityRate);
+	if (SprintEffectIntensity < 0.005f && TargetSprintIntensity <= 0.f)
+	{
+		SprintEffectIntensity = 0.f;
+	}
+
+	// Grounded Footsteps synchronized with actual horizontal distance traveled
+	if (IsAlive_Implementation() && GetCharacterMovement() != nullptr && !GetCharacterMovement()->IsFalling())
+	{
+		const float Speed2D = GetVelocity().Size2D();
+		const bool bDashingOrSliding = (playerMovementComponent != nullptr) &&
+			(playerMovementComponent->IsDashing() || playerMovementComponent->IsSliding());
+		if (Speed2D > 120.f && !bDashingOrSliding)
+		{
+			FootstepDistAccum += Speed2D * DeltaTime;
+			const bool bSprintingNow = (playerMovementComponent != nullptr && playerMovementComponent->IsSprinting());
+			const float StepStride = bSprintingNow ? 215.f : 165.f;
+			if (FootstepDistAccum >= StepStride)
+			{
+				FootstepDistAccum = 0.f;
+				bool bMetalFloor = false;
+				if (UWorld* W = GetWorld())
+				{
+					FHitResult FloorHit;
+					FCollisionQueryParams FloorParams;
+					FloorParams.AddIgnoredActor(this);
+					const FVector FootStart = GetActorLocation();
+					if (W->LineTraceSingleByChannel(FloorHit, FootStart, FootStart - FVector(0.f, 0.f, 130.f), ECC_Visibility, FloorParams))
+					{
+						if (FloorHit.GetActor() != nullptr)
+						{
+							const FString HitName = FloorHit.GetActor()->GetName();
+							bMetalFloor = HitName.Contains(TEXT("Deck")) || HitName.Contains(TEXT("Bridge")) || HitName.Contains(TEXT("Stair")) || HitName.Contains(TEXT("Ramp")) || HitName.Contains(TEXT("Metal")) || HitName.Contains(TEXT("BossRig"));
+						}
+					}
+					TPSAOSFeel::PlayFootstep(W, FootStart - FVector(0.f, 0.f, 85.f), bMetalFloor, bSprintingNow);
+				}
+			}
+		}
+		else
+		{
+			FootstepDistAccum = FMath::Min(FootstepDistAccum, 90.f);
+		}
+	}
+
+	if (camera != nullptr)
+	{
+		float DesiredFOV = BaseFOV;
+		if (isAimming)
+		{
+			DesiredFOV = (playerCombatComponent != nullptr) ? playerCombatComponent->GetCurrentAimFOV() : 45.f;
+		}
+		else if (bIsDashingNow)
+		{
+			DesiredFOV = BaseFOV + DashFOVBoost;
+		}
+		else
+		{
+			DesiredFOV = BaseFOV + SprintFOVBoost * FMath::Clamp(SprintEffectIntensity, 0.f, 1.f);
+		}
+		const float InterpRate = isAimming ? 16.f : (bIsDashingNow ? 18.f : FOVInterpSpeed);
+		const float NewFOV = FMath::FInterpTo(camera->FieldOfView, DesiredFOV, DeltaTime, InterpRate);
+		camera->SetFieldOfView(NewFOV);
+
+		// 1) Tactical Sprint Camera Bob (grounded sprint only; zero while idle/aiming/airborne/dashing)
+		const bool bGrounded = (GetCharacterMovement() == nullptr) || !GetCharacterMovement()->IsFalling();
+		const float BobWeight = (bGrounded && !isAimming && !bIsDashingNow)
+			? FMath::Clamp(SprintEffectIntensity, 0.f, 1.f)
+			: 0.f;
+		FVector TargetCamLoc = FVector::ZeroVector;
+		if (BobWeight > 0.02f)
+		{
+			SprintBobPhase += DeltaTime * SprintBobFrequency;
+			TargetCamLoc.Y = FMath::Cos(SprintBobPhase) * SprintBobAmplitudeY * BobWeight;
+			TargetCamLoc.Z = FMath::Sin(SprintBobPhase * 2.0f) * SprintBobAmplitudeZ * BobWeight;
+		}
+		else
+		{
+			SprintBobPhase = 0.f;
+		}
+		const FVector SmoothCamLoc = FMath::VInterpTo(camera->GetRelativeLocation(), TargetCamLoc, DeltaTime, 12.f);
+
+		// 1.5) Damped seismic / explosion camera shake (e.g., Central Boss slam, artillery, barrage)
+		FVector ShakeLocOffset = FVector::ZeroVector;
+		FRotator ShakeRotOffset = FRotator::ZeroRotator;
+		if (CameraShakeTimeRemaining > 0.f && CameraShakeDuration > 0.01f)
+		{
+			CameraShakeTimeRemaining = FMath::Max(0.f, CameraShakeTimeRemaining - DeltaTime);
+			const float Alpha = CameraShakeTimeRemaining / CameraShakeDuration;
+			const float Decay = Alpha * Alpha;
+			const float T = (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f) * 34.f + CameraShakeSeed;
+			const float Amp = CameraShakeIntensity * Decay;
+
+			ShakeLocOffset.Y = FMath::Sin(T * 1.13f) * 10.f * Amp;
+			ShakeLocOffset.Z = FMath::Cos(T * 1.57f) * 14.f * Amp;
+			ShakeRotOffset.Pitch = FMath::Sin(T * 1.31f) * 2.4f * Amp;
+			ShakeRotOffset.Yaw   = FMath::Cos(T * 0.97f) * 1.8f * Amp;
+			ShakeRotOffset.Roll  = FMath::Sin(T * 1.73f) * 2.8f * Amp;
+		}
+		camera->SetRelativeLocation(SmoothCamLoc + ShakeLocOffset);
+
+		// 2) Subtle Strafe / Dash Roll Tilt + PUBG Q/E Lean Roll (rolling around local X preserves camera forward aim ray)
+		const bool bCanLean = IsAlive_Implementation() && !(playerMovementComponent != nullptr && playerMovementComponent->IsSprinting());
+		if (IsLocallyControlled())
+		{
+			float DesiredLean = 0.f;
+			if (bCanLean)
+			{
+				if (bLeanLeftHeld && !bLeanRightHeld)
+				{
+					DesiredLean = -1.f;
+				}
+				else if (bLeanRightHeld && !bLeanLeftHeld)
+				{
+					DesiredLean = 1.f;
+				}
+			}
+			if (!FMath::IsNearlyEqual(TargetLeanAlpha, DesiredLean, 0.001f))
+			{
+				TargetLeanAlpha = DesiredLean;
+				if (!HasAuthority())
+				{
+					Server_SetLeanTarget(DesiredLean);
+				}
+			}
+		}
+		else if (!bCanLean)
+		{
+			TargetLeanAlpha = 0.f;
+		}
+		CurrentLeanAlpha = FMath::FInterpTo(CurrentLeanAlpha, TargetLeanAlpha, DeltaTime, LeanInterpSpeed);
+		if (FMath::Abs(CurrentLeanAlpha) < 0.001f && FMath::IsNearlyZero(TargetLeanAlpha))
+		{
+			CurrentLeanAlpha = 0.f;
+		}
+
+		float TargetRoll = 0.f;
+		if (!isAimming && IsAlive_Implementation())
+		{
+			const float SprintRef = (playerMovementComponent != nullptr) ? FMath::Max(1.f, playerMovementComponent->SprintSpeed) : 1000.f;
+			const float RightSpeed = FVector::DotProduct(GetVelocity(), GetActorRightVector());
+			const float LateralFrac = FMath::Clamp(RightSpeed / SprintRef, -1.35f, 1.35f);
+			TargetRoll += LateralFrac * MaxStrafeTiltDeg;
+		}
+		CurrentCameraRoll = FMath::FInterpTo(CurrentCameraRoll, TargetRoll, DeltaTime, 11.f);
+		camera->SetRelativeRotation(FRotator(ShakeRotOffset.Pitch, ShakeRotOffset.Yaw, CurrentCameraRoll + ShakeRotOffset.Roll));
+
+		// 3) Subtle Lens Post-Process (Vignette on Sprint, Chromatic Aberration on Dash) + Green Night Vision (N)
+		if (bIsDashingNow && !isAimming)
+		{
+			DashLensPulse = 1.f;
+		}
+		else
+		{
+			DashLensPulse = FMath::FInterpTo(DashLensPulse, 0.f, DeltaTime, 7.5f);
+			if (DashLensPulse < 0.005f)
+			{
+				DashLensPulse = 0.f;
+			}
+		}
+
+		const float TargetNVG = bNightVisionActive ? 1.f : 0.f;
+		NightVisionAlpha = FMath::FInterpTo(NightVisionAlpha, TargetNVG, DeltaTime, 9.f);
+		if (NightVisionAlpha < 0.005f)
+		{
+			NightVisionAlpha = 0.f;
+		}
+
+		const float SprintLensAlpha = isAimming ? 0.f : FMath::Clamp(SprintEffectIntensity, 0.f, 1.f);
+		const float CombinedBlend = FMath::Clamp(FMath::Max3(SprintLensAlpha, DashLensPulse, NightVisionAlpha), 0.f, 1.f);
+		camera->PostProcessBlendWeight = CombinedBlend;
+
+		if (CombinedBlend > 0.005f)
+		{
+			camera->PostProcessSettings.bOverride_VignetteIntensity = true;
+			camera->PostProcessSettings.bOverride_SceneFringeIntensity = true;
+			const float SprintVig = FMath::Lerp(0.40f, SprintVignetteIntensity, SprintLensAlpha);
+			const float DashVig = FMath::Lerp(0.40f, DashVignetteIntensity, DashLensPulse);
+			const float NvgVig = FMath::Lerp(0.40f, 0.88f, NightVisionAlpha);
+			camera->PostProcessSettings.VignetteIntensity = FMath::Max3(SprintVig, DashVig, NvgVig);
+
+			const float SprintCA = SprintChromaticAberration * SprintLensAlpha;
+			const float DashCA = DashChromaticAberration * DashLensPulse;
+			camera->PostProcessSettings.SceneFringeIntensity = FMath::Max(SprintCA, DashCA);
+		}
+		else
+		{
+			camera->PostProcessSettings.bOverride_VignetteIntensity = false;
+			camera->PostProcessSettings.bOverride_SceneFringeIntensity = false;
+		}
+
+		if (NightVisionAlpha > 0.005f)
+		{
+			const float Sat = FMath::Lerp(1.f, 0.15f, NightVisionAlpha);
+			camera->PostProcessSettings.bOverride_ColorSaturation = true;
+			camera->PostProcessSettings.ColorSaturation = FVector4(Sat, Sat, Sat, 1.f);
+
+			// ColorGain & ColorOffset apply AFTER ColorSaturation in UE5 ACES pipeline -> vivid phosphor green!
+			camera->PostProcessSettings.bOverride_ColorGain = true;
+			camera->PostProcessSettings.ColorGain = FVector4(
+				FMath::Lerp(1.f, 0.14f, NightVisionAlpha),
+				FMath::Lerp(1.f, 1.38f, NightVisionAlpha),
+				FMath::Lerp(1.f, 0.22f, NightVisionAlpha),
+				1.f);
+
+			camera->PostProcessSettings.bOverride_ColorOffset = true;
+			camera->PostProcessSettings.ColorOffset = FVector4(
+				0.f,
+				0.022f * NightVisionAlpha,
+				0.004f * NightVisionAlpha,
+				0.f);
+
+			camera->PostProcessSettings.bOverride_AutoExposureBias = true;
+			camera->PostProcessSettings.AutoExposureBias = FMath::Lerp(0.f, 3.2f, NightVisionAlpha);
+
+			camera->PostProcessSettings.bOverride_AutoExposureMinBrightness = true;
+			camera->PostProcessSettings.AutoExposureMinBrightness = FMath::Lerp(0.75f, 0.03f, NightVisionAlpha);
+
+			camera->PostProcessSettings.bOverride_FilmGrainIntensity = true;
+			camera->PostProcessSettings.FilmGrainIntensity = 0.95f * NightVisionAlpha;
+
+			camera->PostProcessSettings.bOverride_FilmGrainTexelSize = true;
+			camera->PostProcessSettings.FilmGrainTexelSize = 1.65f;
+
+			camera->PostProcessSettings.bOverride_FilmGrainShadowsMax = true;
+			camera->PostProcessSettings.FilmGrainShadowsMax = 0.35f;
+
+			camera->PostProcessSettings.bOverride_BloomIntensity = true;
+			camera->PostProcessSettings.BloomIntensity = FMath::Lerp(0.675f, 1.35f, NightVisionAlpha);
+		}
+		else
+		{
+			camera->PostProcessSettings.bOverride_ColorSaturation = false;
+			camera->PostProcessSettings.bOverride_ColorGain = false;
+			camera->PostProcessSettings.bOverride_ColorOffset = false;
+			camera->PostProcessSettings.bOverride_AutoExposureBias = false;
+			camera->PostProcessSettings.bOverride_AutoExposureMinBrightness = false;
+			camera->PostProcessSettings.bOverride_FilmGrainIntensity = false;
+			camera->PostProcessSettings.bOverride_FilmGrainTexelSize = false;
+			camera->PostProcessSettings.bOverride_FilmGrainShadowsMax = false;
+			camera->PostProcessSettings.bOverride_BloomIntensity = false;
+		}
+	}
+
+	// Smooth third-person camera height (crouch), Q/E lean shoulder offset, and sprint arm pull-back
+	if (springArm != nullptr)
+	{
+		const float TargetSocketZ = (bIsCrouched ? 38.0f : 65.0f) - (FMath::Abs(CurrentLeanAlpha) * LeanSocketDropZ);
+		if (!FMath::IsNearlyEqual(springArm->SocketOffset.Z, TargetSocketZ, 0.1f))
+		{
+			springArm->SocketOffset.Z = FMath::FInterpTo(springArm->SocketOffset.Z, TargetSocketZ, DeltaTime, 12.f);
+		}
+
+		const float BaseSocketY = 65.0f;
+		const float TargetSocketY = (CurrentLeanAlpha >= 0.f)
+			? FMath::Lerp(BaseSocketY, LeanRightSocketOffsetY, CurrentLeanAlpha)
+			: FMath::Lerp(BaseSocketY, LeanLeftSocketOffsetY, -CurrentLeanAlpha);
+		if (!FMath::IsNearlyEqual(springArm->SocketOffset.Y, TargetSocketY, 0.1f))
+		{
+			springArm->SocketOffset.Y = FMath::FInterpTo(springArm->SocketOffset.Y, TargetSocketY, DeltaTime, LeanInterpSpeed);
+		}
+
+		const float TargetArmLen = isAimming
+			? BaseArmLength
+			: (BaseArmLength + SprintArmLengthBoost * FMath::Clamp(SprintEffectIntensity, 0.f, 1.25f));
+		if (!FMath::IsNearlyEqual(springArm->TargetArmLength, TargetArmLen, 0.25f))
+		{
+			springArm->TargetArmLength = FMath::FInterpTo(springArm->TargetArmLength, TargetArmLen, DeltaTime, 8.f);
+		}
 	}
 
 	UpdateBuffAuraEffects(DeltaTime);
+	UpdateDarkZoneAmbientLight(DeltaTime);
 }
 
 void ATPS_Player::UpdateBuffAuraEffects(float DeltaTime)
@@ -492,6 +925,125 @@ void ATPS_Player::UpdateBuffAuraEffects(float DeltaTime)
 	}
 }
 
+float ATPS_Player::ProbeLocalDarknessFactor()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return 0.f;
+	}
+
+	// Lazily locate the directional sun light if not cached yet
+	if (!CachedSunLight.IsValid())
+	{
+		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		{
+			CachedSunLight = *It;
+			break;
+		}
+	}
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(DarkZoneProbe), false, this);
+	QueryParams.AddIgnoredActor(this);
+	FCollisionObjectQueryParams ObjParams;
+	ObjParams.AddObjectTypesToQuery(ECC_WorldStatic);
+
+	const FVector ProbeOrigin = GetActorLocation() + FVector(0.f, 0.f, 52.f);
+
+	// 1) Direct sunlight shadow test (trace toward the sun)
+	bool bSunBlocked = false;
+	if (CachedSunLight.IsValid())
+	{
+		const FVector ToSun = -CachedSunLight->GetActorForwardVector().GetSafeNormal();
+		FHitResult SunHit;
+		bSunBlocked = World->LineTraceSingleByObjectType(
+			SunHit,
+			ProbeOrigin,
+			ProbeOrigin + ToSun * 14000.f,
+			ObjParams,
+			QueryParams
+		);
+	}
+
+	// 2) Sky-dome / ceiling enclosure test (5 upward rays)
+	static const FVector SkyDirs[5] = {
+		FVector(0.f, 0.f, 1.f),
+		FVector(0.45f, 0.f, 0.893f),
+		FVector(-0.45f, 0.f, 0.893f),
+		FVector(0.f, 0.45f, 0.893f),
+		FVector(0.f, -0.45f, 0.893f)
+	};
+
+	int32 BlockedSkyRays = 0;
+	for (const FVector& Dir : SkyDirs)
+	{
+		FHitResult SkyHit;
+		if (World->LineTraceSingleByObjectType(
+			SkyHit,
+			ProbeOrigin,
+			ProbeOrigin + Dir * 2600.f,
+			ObjParams,
+			QueryParams))
+		{
+			BlockedSkyRays++;
+		}
+	}
+	const float SkyEnclosure = static_cast<float>(BlockedSkyRays) / 5.f;
+
+	// Combine sun shadow & indoor enclosure into [0..1] darkness factor
+	float Darkness = 0.f;
+	if (bSunBlocked)
+	{
+		// Outdoors in deep wall/building shadow -> 0.65; indoors with full ceiling -> 1.0
+		Darkness = 0.65f + 0.35f * SkyEnclosure;
+	}
+	else if (SkyEnclosure >= 0.4f)
+	{
+		// Covered interior / under-deck even if low sun grazes in
+		Darkness = FMath::Clamp(SkyEnclosure * 0.85f, 0.f, 1.f);
+	}
+
+	return FMath::Clamp(Darkness, 0.f, 1.f);
+}
+
+void ATPS_Player::UpdateDarkZoneAmbientLight(float DeltaTime)
+{
+	if (DarkZoneAmbientLight == nullptr)
+	{
+		return;
+	}
+
+	const bool bAlive = (playerStatComponent == nullptr) || !playerStatComponent->IsDead();
+	if (!bEnableDarkZoneAmbientLight || !bAlive)
+	{
+		TargetDarknessFactor = 0.f;
+	}
+	else
+	{
+		DarkZoneProbeTimer -= DeltaTime;
+		if (DarkZoneProbeTimer <= 0.f)
+		{
+			DarkZoneProbeTimer = 0.10f; // 10 Hz lightweight static-only probe
+			TargetDarknessFactor = ProbeLocalDarknessFactor();
+		}
+	}
+
+	CurrentDarknessFactor = FMath::FInterpTo(CurrentDarknessFactor, TargetDarknessFactor, DeltaTime, DarkZoneFadeSpeed);
+
+	const bool bShouldLight = (CurrentDarknessFactor > 0.015f);
+	if (DarkZoneAmbientLight->IsVisible() != bShouldLight)
+	{
+		DarkZoneAmbientLight->SetVisibility(bShouldLight);
+	}
+
+	if (bShouldLight)
+	{
+		DarkZoneAmbientLight->SetLightColor(DarkZoneLightColor);
+		DarkZoneAmbientLight->SetAttenuationRadius(DarkZoneLightRadius);
+		DarkZoneAmbientLight->SetIntensity(DarkZoneLightMaxIntensity * CurrentDarknessFactor);
+	}
+}
+
 void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
@@ -515,6 +1067,8 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	if (EnhancedInputComponent != nullptr && moveAction != nullptr)
 	{
 		EnhancedInputComponent->BindAction(moveAction, ETriggerEvent::Triggered, this, &ATPS_Player::Move);
+		EnhancedInputComponent->BindAction(moveAction, ETriggerEvent::Completed, this, &ATPS_Player::StopMove);
+		EnhancedInputComponent->BindAction(moveAction, ETriggerEvent::Canceled, this, &ATPS_Player::StopMove);
 	}
 	else
 	{
@@ -564,35 +1118,59 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 		PlayerInputComponent->BindAction(TEXT("Shooting"), IE_Released, this, &ATPS_Player::StopShooting);
 	}
 
+	// Helper so Shift / Ctrl / Alt keys fire reliably even when another modifier key is held simultaneously
+	auto BindKeyAnyModifiers = [&](FKey Key, EInputEvent Event, void (ATPS_Player::*Func)())
+	{
+		for (uint8 Mask = 0; Mask < 8; ++Mask)
+		{
+			const bool bShift = (Mask & 1) != 0;
+			const bool bCtrl = (Mask & 2) != 0;
+			const bool bAlt = (Mask & 4) != 0;
+			FInputKeyBinding& Binding = PlayerInputComponent->BindKey(
+				FInputChord(Key, bShift, bCtrl, bAlt, false), Event, this, Func);
+			Binding.bConsumeInput = false;
+		}
+	};
+
+	// Shift = Sprint
 	if (EnhancedInputComponent != nullptr && sprintAction != nullptr)
 	{
 		EnhancedInputComponent->BindAction(sprintAction, ETriggerEvent::Started, this, &ATPS_Player::StartSprinting);
 		EnhancedInputComponent->BindAction(sprintAction, ETriggerEvent::Completed, this, &ATPS_Player::StopSprinting);
+		EnhancedInputComponent->BindAction(sprintAction, ETriggerEvent::Canceled, this, &ATPS_Player::StopSprinting);
 	}
 	else
 	{
-		PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Pressed, this, &ATPS_Player::StartSprinting);
-		PlayerInputComponent->BindKey(EKeys::LeftShift, IE_Released, this, &ATPS_Player::StopSprinting);
+		BindKeyAnyModifiers(EKeys::LeftShift, IE_Pressed, &ATPS_Player::StartSprinting);
+		BindKeyAnyModifiers(EKeys::LeftShift, IE_Released, &ATPS_Player::StopSprinting);
+		BindKeyAnyModifiers(EKeys::RightShift, IE_Pressed, &ATPS_Player::StartSprinting);
+		BindKeyAnyModifiers(EKeys::RightShift, IE_Released, &ATPS_Player::StopSprinting);
 	}
 
-	if (EnhancedInputComponent != nullptr && slideAction != nullptr)
+	// Ctrl = Crouch
+	if (EnhancedInputComponent != nullptr && crouchAction != nullptr)
 	{
-		EnhancedInputComponent->BindAction(slideAction, ETriggerEvent::Started, this, &ATPS_Player::StartSlide);
-		EnhancedInputComponent->BindAction(slideAction, ETriggerEvent::Completed, this, &ATPS_Player::StopSlide);
+		EnhancedInputComponent->BindAction(crouchAction, ETriggerEvent::Started, this, &ATPS_Player::StartCrouching);
+		EnhancedInputComponent->BindAction(crouchAction, ETriggerEvent::Completed, this, &ATPS_Player::StopCrouching);
+		EnhancedInputComponent->BindAction(crouchAction, ETriggerEvent::Canceled, this, &ATPS_Player::StopCrouching);
 	}
 	else
 	{
-		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Pressed, this, &ATPS_Player::StartSlide);
-		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Released, this, &ATPS_Player::StopSlide);
+		BindKeyAnyModifiers(EKeys::LeftControl, IE_Pressed, &ATPS_Player::StartCrouching);
+		BindKeyAnyModifiers(EKeys::LeftControl, IE_Released, &ATPS_Player::StopCrouching);
+		BindKeyAnyModifiers(EKeys::RightControl, IE_Pressed, &ATPS_Player::StartCrouching);
+		BindKeyAnyModifiers(EKeys::RightControl, IE_Released, &ATPS_Player::StopCrouching);
 	}
 
+	// Alt = Dash (in movement direction)
 	if (EnhancedInputComponent != nullptr && dashAction != nullptr)
 	{
 		EnhancedInputComponent->BindAction(dashAction, ETriggerEvent::Started, this, &ATPS_Player::TriggerDash);
 	}
 	else
 	{
-		PlayerInputComponent->BindKey(EKeys::LeftAlt, IE_Pressed, this, &ATPS_Player::TriggerDash);
+		BindKeyAnyModifiers(EKeys::LeftAlt, IE_Pressed, &ATPS_Player::TriggerDash);
+		BindKeyAnyModifiers(EKeys::RightAlt, IE_Pressed, &ATPS_Player::TriggerDash);
 	}
 
 	if (EnhancedInputComponent != nullptr && reloadAction != nullptr)
@@ -613,16 +1191,245 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	PlayerInputComponent->BindKey(EKeys::F1, IE_Pressed, this, &ATPS_Player::SelectTraitFirepower);
 	PlayerInputComponent->BindKey(EKeys::F2, IE_Pressed, this, &ATPS_Player::SelectTraitMobility);
 	PlayerInputComponent->BindKey(EKeys::F3, IE_Pressed, this, &ATPS_Player::SelectTraitSurvival);
+
+	// Night Vision Goggles toggle (N key)
+	BindKeyAnyModifiers(EKeys::N, IE_Pressed, &ATPS_Player::ToggleNightVision);
+
+	// PUBG-style Left/Right Lean (Q / E hold)
+	BindKeyAnyModifiers(EKeys::Q, IE_Pressed, &ATPS_Player::StartLeanLeft);
+	BindKeyAnyModifiers(EKeys::Q, IE_Released, &ATPS_Player::StopLeanLeft);
+	BindKeyAnyModifiers(EKeys::E, IE_Pressed, &ATPS_Player::StartLeanRight);
+	BindKeyAnyModifiers(EKeys::E, IE_Released, &ATPS_Player::StopLeanRight);
+}
+
+void ATPS_Player::StartLeanLeft()
+{
+	bLeanLeftHeld = true;
+}
+
+void ATPS_Player::StopLeanLeft()
+{
+	bLeanLeftHeld = false;
+}
+
+void ATPS_Player::StartLeanRight()
+{
+	bLeanRightHeld = true;
+}
+
+void ATPS_Player::StopLeanRight()
+{
+	bLeanRightHeld = false;
+}
+
+void ATPS_Player::Server_SetLeanTarget_Implementation(float NewTargetLean)
+{
+	TargetLeanAlpha = FMath::Clamp(NewTargetLean, -1.f, 1.f);
+}
+
+void ATPS_Player::ToggleNightVision()
+{
+	if (!IsLocallyControlled() || IsEndCinematicLocked())
+	{
+		return;
+	}
+	bNightVisionActive = !bNightVisionActive;
+	TPSAOSFeel::PlayUIClick(GetWorld(), bNightVisionActive);
+}
+
+bool ATPS_Player::IsEndCinematicLocked() const
+{
+	if (const UWorld* World = GetWorld())
+	{
+		if (const ATPSAOSGameState* GS = World->GetGameState<ATPSAOSGameState>())
+		{
+			return GS->IsMatchEndedOrCinematic();
+		}
+	}
+	return false;
+}
+
+void ATPS_Player::ForceResetForEndCinematic()
+{
+	// 1) Immediately stop combat, aiming, movement, lean
+	StopShooting();
+	isAimming = false;
+	bLeanLeftHeld = false;
+	bLeanRightHeld = false;
+	TargetLeanAlpha = 0.f;
+	CurrentLeanAlpha = 0.f;
+	CachedMoveInput = FVector2D::ZeroVector;
+
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->SetAiming(false);
+		playerMovementComponent->SetSprinting(false);
+		playerMovementComponent->SetCrouching(false);
+		playerMovementComponent->StopSlide();
+	}
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+
+	// 2) Force Night Vision OFF immediately (zero residual interpolation or blend weight)
+	bNightVisionActive = false;
+	NightVisionAlpha = 0.f;
+	SprintEffectIntensity = 0.f;
+	DashLensPulse = 0.f;
+	CameraShakeTimeRemaining = 0.f;
+	CameraShakeIntensity = 0.f;
+	CurrentCameraRoll = 0.f;
+
+	// 3) Reset player camera FOV & clear ALL player-local Post Process overrides (preserving map GlobalPostProcess!)
+	if (camera != nullptr)
+	{
+		camera->SetFieldOfView(BaseFOV);
+		camera->SetRelativeLocation(FVector::ZeroVector);
+		camera->SetRelativeRotation(FRotator::ZeroRotator);
+		camera->PostProcessBlendWeight = 0.f;
+		camera->PostProcessSettings.bOverride_VignetteIntensity = false;
+		camera->PostProcessSettings.bOverride_SceneFringeIntensity = false;
+		camera->PostProcessSettings.bOverride_ColorSaturation = false;
+		camera->PostProcessSettings.bOverride_ColorGain = false;
+		camera->PostProcessSettings.bOverride_ColorOffset = false;
+		camera->PostProcessSettings.bOverride_AutoExposureBias = false;
+		camera->PostProcessSettings.WeightedBlendables.Array.Reset();
+	}
+
+	// 4) Hide crosshair and sniper scope widgets immediately
+	if (crosshairUI != nullptr)
+	{
+		crosshairUI->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (sniperUI != nullptr)
+	{
+		sniperUI->SetVisibility(ESlateVisibility::Collapsed);
+	}
+}
+
+void ATPS_Player::TriggerCameraShake(float Intensity, float Duration)
+{
+	if (!IsLocallyControlled() || Intensity <= 0.f || Duration <= 0.f)
+	{
+		return;
+	}
+	const float CurrentRemainingRatio = (CameraShakeDuration > 0.f) ? (CameraShakeTimeRemaining / CameraShakeDuration) : 0.f;
+	if (Intensity >= CameraShakeIntensity * CurrentRemainingRatio)
+	{
+		CameraShakeIntensity = FMath::Clamp(Intensity, 0.f, 2.5f);
+		CameraShakeDuration = Duration;
+		CameraShakeTimeRemaining = Duration;
+		CameraShakeSeed = FMath::FRandRange(0.f, 100.f);
+	}
 }
 
 float ATPS_Player::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent,
                               AController* EventInstigator, AActor* DamageCauser)
 {
-	if (!HasAuthority() || playerStatComponent == nullptr)
+	if (!HasAuthority() || playerStatComponent == nullptr || IsEndCinematicLocked())
 	{
 		return 0.f;
 	}
-	return playerStatComponent->ApplyDamage(DamageAmount, EventInstigator, DamageCauser);
+	const float Applied = playerStatComponent->ApplyDamage(DamageAmount, EventInstigator, DamageCauser);
+	if (Applied > 0.f)
+	{
+		FVector Origin = GetActorLocation() + GetActorForwardVector() * 300.f;
+		if (DamageCauser != nullptr)
+		{
+			Origin = DamageCauser->GetActorLocation();
+			// Infer non-player kill source when DamageCauser is not a player weapon hit
+			if (!DamageCauser->IsA<ATPS_Player>())
+			{
+				const FString CauserCls = DamageCauser->GetClass()->GetName();
+				EKillSourceType Inferred = EKillSourceType::Environment;
+				if (CauserCls.Contains(TEXT("Turret"))) Inferred = EKillSourceType::Turret;
+				else if (CauserCls.Contains(TEXT("Boss"))) Inferred = EKillSourceType::Boss;
+				else if (CauserCls.Contains(TEXT("Minion")) || CauserCls.Contains(TEXT("NeutralRobot"))) Inferred = EKillSourceType::Minion;
+				SetLastIncomingHitContext(Inferred, false, (GetActorLocation() - Origin).GetSafeNormal());
+			}
+		}
+		else if (EventInstigator != nullptr && EventInstigator->GetPawn() != nullptr)
+		{
+			Origin = EventInstigator->GetPawn()->GetActorLocation();
+		}
+		else
+		{
+			SetLastIncomingHitContext(EKillSourceType::Environment, false, FVector::UpVector);
+		}
+		Client_NotifyDamaged(Applied, Origin);
+	}
+	return Applied;
+}
+
+void ATPS_Player::SetLastIncomingHitContext(EKillSourceType InSource, bool bInHeadshot, const FVector& InHitDir)
+{
+	LastHitWeaponSource = InSource;
+	bLastHitWasHeadshot = bInHeadshot;
+	LastHitDirection = InHitDir.IsNearlyZero() ? -GetActorForwardVector() : InHitDir.GetSafeNormal();
+}
+
+void ATPS_Player::Client_NotifyKillConfirmed_Implementation(const FKillConfirmData& ConfirmData)
+{
+	OnKillConfirmed.Broadcast(ConfirmData);
+}
+
+void ATPS_Player::Multicast_OnRagdollDeath_Implementation(FVector_NetQuantize DeathImpulse, bool bHeadshotKill, bool bMeleeKill)
+{
+	if (USkeletalMeshComponent* SkMesh = GetMesh())
+	{
+		SkMesh->SetVisibility(true, false);
+		SkMesh->SetCollisionProfileName(TEXT("Ragdoll"));
+		SkMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		SkMesh->SetAllBodiesSimulatePhysics(true);
+		SkMesh->SetSimulatePhysics(true);
+		SkMesh->WakeAllRigidBodies();
+
+		const FVector ImpulseVec(DeathImpulse);
+		if (!ImpulseVec.IsNearlyZero())
+		{
+			SkMesh->AddImpulseToAllBodiesBelow(ImpulseVec, NAME_None, true);
+		}
+	}
+
+	// Hide held weapon meshes so they don't float awkwardly during ragdoll collapse
+	if (sniperMesh != nullptr) sniperMesh->SetVisibility(false, true);
+	if (AssaultRifleMesh != nullptr) AssaultRifleMesh->SetVisibility(false, true);
+	if (KnifeMesh != nullptr) KnifeMesh->SetVisibility(false, true);
+
+	// Differentiated death VFX by Headshot / Melee / Standard kill
+	const FVector FXPos = GetActorLocation() + FVector(0.f, 0.f, bHeadshotKill ? 68.f : 36.f);
+	if (bHeadshotKill)
+	{
+		TPSAOSFeel::SpawnCascade(GetWorld(), TEXT("/Game/Fab/SoulCity/EffectsMobileOpt/Sparks/ParticleSystems/P_WeldSparks.P_WeldSparks"), FXPos, FRotator::ZeroRotator, FVector(1.25f), 0.30f, 0.80f);
+		TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), FXPos, FRotator::ZeroRotator, FVector(1.65f), 0.30f, 0.80f);
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Fire_Sparks01.Fire_Sparks01"), FXPos, ETPSAudioRange::Weapon, 0.82f, 1.25f, 1.40f);
+	}
+	else if (bMeleeKill)
+	{
+		TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), FXPos, FRotator::ZeroRotator, FVector(1.55f), 0.28f, 0.75f);
+		TPSAOSFeel::SpawnCascade(GetWorld(), TEXT("/Game/Asset/StarterContent/Particles/P_Sparks.P_Sparks"), FXPos, FRotator::ZeroRotator, FVector(1.30f), 0.28f, 0.75f);
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Collapse01.Collapse01"), FXPos, ETPSAudioRange::Weapon, 0.85f, 1.05f, 1.20f);
+	}
+	else
+	{
+		TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), FXPos, FRotator::ZeroRotator, FVector(1.25f), 0.25f, 0.70f);
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Collapse01.Collapse01"), FXPos, ETPSAudioRange::Weapon, 0.72f, 0.88f, 1.00f);
+	}
+}
+
+void ATPS_Player::Client_NotifyDamaged_Implementation(float DamageAmount, FVector_NetQuantize AttackerLocation)
+{
+	if (!IsLocallyControlled() || GetWorld() == nullptr)
+	{
+		return;
+	}
+	LastDamageClientTime = GetWorld()->GetTimeSeconds();
+	LastDamageOrigin = FVector(AttackerLocation);
+	LastDamageStrength = FMath::Clamp(DamageAmount / 60.f, 0.25f, 1.0f);
+
+	TriggerCameraShake(FMath::Clamp(0.18f + LastDamageStrength * 0.32f, 0.18f, 0.55f), 0.18f);
+	TPSAOSFeel::PlaySound2D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Collapse01.Collapse01"), 0.30f * LastDamageStrength, 1.45f, 1.65f);
 }
 
 bool ATPS_Player::IsAlive_Implementation() const
@@ -647,7 +1454,16 @@ void ATPS_Player::HandlePlayerDied(AActor* Victim, AController* KillerController
 
 	StopShooting();
 	SetAimming(false);
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->SetSprinting(false);
+		playerMovementComponent->SetCrouching(false);
+	}
 	Multicast_SetDeadVisuals(true);
+	const bool bMeleeKill = (LastHitWeaponSource == EKillSourceType::Melee);
+	const float ImpulseStrength = bLastHitWasHeadshot ? 520.f : (bMeleeKill ? 640.f : 360.f);
+	const FVector DeathImpulse = LastHitDirection.GetSafeNormal() * ImpulseStrength + FVector(0.f, 0.f, 110.f);
+	Multicast_OnRagdollDeath(DeathImpulse, bLastHitWasHeadshot, bMeleeKill);
 
 	if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
 	{
@@ -693,9 +1509,28 @@ void ATPS_Player::Multicast_SetDeadVisuals_Implementation(bool bDead)
 			MoveComp->SetMovementMode(MOVE_Walking);
 		}
 	}
-	if (GetMesh() != nullptr)
+	if (USkeletalMeshComponent* SkMesh = GetMesh())
 	{
-		GetMesh()->SetVisibility(!bDead, true);
+		if (!bDead)
+		{
+			// Cleanly exit Ragdoll and re-attach SkeletalMesh to Capsule on respawn
+			SkMesh->SetAllBodiesSimulatePhysics(false);
+			SkMesh->SetSimulatePhysics(false);
+			SkMesh->PutAllRigidBodiesToSleep();
+			SkMesh->SetCollisionProfileName(TEXT("CharacterMesh"));
+			SkMesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			SkMesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+			if (UCapsuleComponent* Cap = GetCapsuleComponent())
+			{
+				SkMesh->AttachToComponent(Cap, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+				SkMesh->SetRelativeLocationAndRotation(DefaultMeshRelLoc, DefaultMeshRelRot);
+			}
+			SkMesh->SetVisibility(true, true);
+			if (playerCombatComponent != nullptr)
+			{
+				playerCombatComponent->RefreshActiveWeaponMeshVisibility();
+			}
+		}
 	}
 }
 
@@ -753,6 +1588,11 @@ void ATPS_Player::Move(const FInputActionValue& Value)
 	MoveRight(MovementVector.X);
 }
 
+void ATPS_Player::StopMove(const FInputActionValue& Value)
+{
+	CachedMoveInput = FVector2D::ZeroVector;
+}
+
 void ATPS_Player::Look(const FInputActionValue& Value)
 {
 	const FVector2D LookAxisVector = Value.Get<FVector2D>();
@@ -762,11 +1602,12 @@ void ATPS_Player::Look(const FInputActionValue& Value)
 
 void ATPS_Player::MoveForward(float AxisValue)
 {
-	CachedMoveInput.Y = AxisValue;
-	if (!IsAlive_Implementation())
+	if (!IsAlive_Implementation() || IsEndCinematicLocked())
 	{
+		CachedMoveInput.Y = 0.f;
 		return;
 	}
+	CachedMoveInput.Y = AxisValue;
 	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
 	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
 	AddMovementInput(direction, AxisValue);
@@ -774,11 +1615,12 @@ void ATPS_Player::MoveForward(float AxisValue)
 
 void ATPS_Player::MoveRight(float AxisValue)
 {
-	CachedMoveInput.X = AxisValue;
-	if (!IsAlive_Implementation())
+	if (!IsAlive_Implementation() || IsEndCinematicLocked())
 	{
+		CachedMoveInput.X = 0.f;
 		return;
 	}
+	CachedMoveInput.X = AxisValue;
 	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
 	const FVector direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 	AddMovementInput(direction, AxisValue);
@@ -786,17 +1628,19 @@ void ATPS_Player::MoveRight(float AxisValue)
 
 void ATPS_Player::TurnAtRate(float AxisValue)
 {
+	if (IsEndCinematicLocked()) return;
 	AddControllerYawInput(AxisValue);
 }
 
 void ATPS_Player::LookUpAtRate(float AxisValue)
 {
+	if (IsEndCinematicLocked()) return;
 	AddControllerPitchInput(AxisValue);
 }
 
 void ATPS_Player::Jump()
 {
-	if (!IsAlive_Implementation())
+	if (!IsAlive_Implementation() || IsEndCinematicLocked())
 	{
 		return;
 	}
@@ -809,7 +1653,7 @@ void ATPS_Player::Jump()
 
 void ATPS_Player::StartAimming()
 {
-	if (!IsAlive_Implementation())
+	if (!IsAlive_Implementation() || IsEndCinematicLocked())
 	{
 		return;
 	}
@@ -879,6 +1723,22 @@ void ATPS_Player::StopSprinting()
 	}
 }
 
+void ATPS_Player::StartCrouching()
+{
+	if (playerMovementComponent != nullptr && IsAlive_Implementation())
+	{
+		playerMovementComponent->SetCrouching(true);
+	}
+}
+
+void ATPS_Player::StopCrouching()
+{
+	if (playerMovementComponent != nullptr)
+	{
+		playerMovementComponent->SetCrouching(false);
+	}
+}
+
 void ATPS_Player::StartSlide()
 {
 	if (playerMovementComponent != nullptr && IsAlive_Implementation())
@@ -897,22 +1757,62 @@ void ATPS_Player::StopSlide()
 
 void ATPS_Player::TriggerDash()
 {
-	if (playerMovementComponent == nullptr || !IsAlive_Implementation())
+	if (playerMovementComponent == nullptr || !IsAlive_Implementation() || IsEndCinematicLocked())
 	{
 		return;
 	}
 
-	const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
-	const FVector Forward = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
-	const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-	const FVector InputDir = (Forward * CachedMoveInput.Y) + (Right * CachedMoveInput.X);
+	FVector MoveDir = FVector::ZeroVector;
 
-	playerMovementComponent->TryStartDash(InputDir);
+	// 1) Active movement key input (WASD / Arrow / Gamepad stick)
+	if (CachedMoveInput.SizeSquared() > 0.01f)
+	{
+		const FRotator YawRotation(0.f, GetControlRotation().Yaw, 0.f);
+		const FVector Forward = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+		const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+		MoveDir = (Forward * CachedMoveInput.Y) + (Right * CachedMoveInput.X);
+	}
+
+	// 2) Fallback: pending / last movement input vector
+	if (MoveDir.SizeSquared2D() < 0.01f)
+	{
+		const FVector PendingInput = GetPendingMovementInputVector();
+		if (PendingInput.SizeSquared2D() >= 0.01f)
+		{
+			MoveDir = PendingInput;
+		}
+		else
+		{
+			const FVector LastInput = GetLastMovementInputVector();
+			if (LastInput.SizeSquared2D() >= 0.01f)
+			{
+				MoveDir = LastInput;
+			}
+		}
+	}
+
+	// 3) Fallback: current horizontal velocity direction
+	if (MoveDir.SizeSquared2D() < 0.01f)
+	{
+		const FVector Vel = GetVelocity();
+		if (Vel.SizeSquared2D() >= 400.f) // > 20 cm/s
+		{
+			MoveDir = Vel;
+		}
+	}
+
+	MoveDir.Z = 0.f;
+	if (!MoveDir.IsNearlyZero())
+	{
+		MoveDir.Normalize();
+	}
+
+	playerMovementComponent->TryStartDash(MoveDir);
 }
 
 void ATPS_Player::TriggerReload()
 {
-	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	if (playerCombatComponent != nullptr && IsAlive_Implementation() && !IsEndCinematicLocked())
 	{
 		playerCombatComponent->StartReload();
 	}
@@ -920,7 +1820,7 @@ void ATPS_Player::TriggerReload()
 
 void ATPS_Player::SelectWeaponSlot1()
 {
-	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	if (playerCombatComponent != nullptr && IsAlive_Implementation() && !IsEndCinematicLocked())
 	{
 		playerCombatComponent->SwitchWeaponSlot(0);
 	}
@@ -928,7 +1828,7 @@ void ATPS_Player::SelectWeaponSlot1()
 
 void ATPS_Player::SelectWeaponSlot2()
 {
-	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	if (playerCombatComponent != nullptr && IsAlive_Implementation() && !IsEndCinematicLocked())
 	{
 		playerCombatComponent->SwitchWeaponSlot(1);
 	}
@@ -936,7 +1836,7 @@ void ATPS_Player::SelectWeaponSlot2()
 
 void ATPS_Player::SelectWeaponSlot3()
 {
-	if (playerCombatComponent != nullptr && IsAlive_Implementation())
+	if (playerCombatComponent != nullptr && IsAlive_Implementation() && !IsEndCinematicLocked())
 	{
 		playerCombatComponent->SwitchWeaponSlot(2);
 	}

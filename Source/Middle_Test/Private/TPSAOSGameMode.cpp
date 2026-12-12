@@ -382,7 +382,11 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 		}
 	}
 
-	UpdateCoreRatiosInGameState();
+	// Throttle core ratio scan (~4 Hz instead of every frame)
+	if (GetWorld() != nullptr && FMath::Fmod(GetWorld()->GetTimeSeconds(), 0.25f) < DeltaTime)
+	{
+		UpdateCoreRatiosInGameState();
+	}
 
 	if (GS->MatchElapsedTime >= GS->MatchTimeLimit)
 	{
@@ -413,28 +417,93 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 	{
 		return;
 	}
+	// Duplicate kill / reward guard
+	if (PendingRespawns.Contains(DeadPlayer))
+	{
+		return;
+	}
 
 	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
 	const float RespawnDelay = GetRespawnDurationForCurrentTime();
+	const float Now = GetWorld()->GetTimeSeconds();
 
-	if (ATPSAOSPlayerState* VictimPS = DeadPlayer->GetPlayerState<ATPSAOSPlayerState>())
+	ATPSAOSPlayerState* VictimPS = DeadPlayer->GetPlayerState<ATPSAOSPlayerState>();
+	const bool bWasShutdown = (VictimPS != nullptr && GS != nullptr && VictimPS->CurrentKillStreak >= GS->ShutdownStreakThreshold);
+	if (VictimPS != nullptr)
 	{
-		VictimPS->AddDeath();
+		VictimPS->AddDeath(); // Automatically resets CurrentKillStreak & MultiKillCount to 0
 		VictimPS->RespawnTimeRemaining = RespawnDelay;
 	}
 
-	if (KillerController != nullptr)
+	const ETeamType VictimTeam = TPSAOSTeamUtils::GetActorTeam(DeadPlayer);
+	const FString VictimName = (VictimPS != nullptr && !VictimPS->GetPlayerName().IsEmpty())
+		? VictimPS->GetPlayerName()
+		: TEXT("PLAYER");
+
+	FString KillerName = TEXT("ENVIRONMENT");
+	ETeamType KillerTeam = ETeamType::None;
+	int32 KillerPlayerId = -1;
+	const EKillSourceType WeaponSource = DeadPlayer->GetLastHitWeaponSource();
+	const bool bHeadshotKill = DeadPlayer->WasLastHitHeadshot();
+
+	if (WeaponSource == EKillSourceType::Turret)
 	{
-		if (ATPS_Player* KillerPawn = Cast<ATPS_Player>(KillerController->GetPawn()))
+		KillerName = TEXT("TURRET");
+		KillerTeam = (VictimTeam == ETeamType::Blue) ? ETeamType::Red : ETeamType::Blue;
+	}
+	else if (WeaponSource == EKillSourceType::Boss)
+	{
+		KillerName = TEXT("CENTRAL TITAN");
+	}
+	else if (WeaponSource == EKillSourceType::Minion)
+	{
+		KillerName = TEXT("MINION");
+		KillerTeam = (VictimTeam == ETeamType::Blue) ? ETeamType::Red : ETeamType::Blue;
+	}
+
+	if (KillerController != nullptr && KillerController != DeadPlayer->GetController())
+	{
+		ATPS_Player* KillerPawn = Cast<ATPS_Player>(KillerController->GetPawn());
+		ATPSAOSPlayerState* KillerPS = KillerController->GetPlayerState<ATPSAOSPlayerState>();
+
+		if (KillerPawn != nullptr && KillerPawn->playerStatComponent != nullptr)
 		{
-			if (KillerPawn->playerStatComponent != nullptr)
-			{
-				KillerPawn->playerStatComponent->AddXP(PlayerKillXP);
-			}
+			KillerPawn->playerStatComponent->AddXP(PlayerKillXP);
 		}
-		if (ATPSAOSPlayerState* KillerPS = KillerController->GetPlayerState<ATPSAOSPlayerState>())
+
+		ESpecialKillEvent MultiKillEvt = ESpecialKillEvent::None;
+		ESpecialKillEvent StreakEvt = ESpecialKillEvent::None;
+		bool bIsFirstBlood = false;
+
+		if (KillerPS != nullptr)
 		{
 			KillerPS->AddKill();
+			KillerPS->CurrentKillStreak++;
+			KillerName = !KillerPS->GetPlayerName().IsEmpty() ? KillerPS->GetPlayerName() : TEXT("PLAYER");
+			KillerTeam = KillerPS->Team;
+			KillerPlayerId = KillerPS->GetPlayerId();
+
+			// Time-windowed Multi-Kill (independent of Kill Streak)
+			const float WindowSec = (GS != nullptr) ? GS->MultiKillWindowSeconds : 8.0f;
+			if ((Now - KillerPS->LastPlayerKillTime) <= WindowSec)
+			{
+				KillerPS->MultiKillCount++;
+			}
+			else
+			{
+				KillerPS->MultiKillCount = 1;
+			}
+			KillerPS->LastPlayerKillTime = Now;
+
+			if (KillerPS->MultiKillCount >= 4) MultiKillEvt = ESpecialKillEvent::QuadraKill;
+			else if (KillerPS->MultiKillCount == 3) MultiKillEvt = ESpecialKillEvent::TripleKill;
+			else if (KillerPS->MultiKillCount == 2) MultiKillEvt = ESpecialKillEvent::DoubleKill;
+
+			// Life-long Kill Streak (resets on death)
+			if (KillerPS->CurrentKillStreak == 7) StreakEvt = ESpecialKillEvent::Unstoppable;
+			else if (KillerPS->CurrentKillStreak == 5) StreakEvt = ESpecialKillEvent::Rampage;
+			else if (KillerPS->CurrentKillStreak == 3) StreakEvt = ESpecialKillEvent::KillingSpree;
+
 			if (GS != nullptr)
 			{
 				if (KillerPS->Team == ETeamType::Blue)
@@ -445,6 +514,48 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 				{
 					GS->RedKills++;
 				}
+				if (!GS->bFirstBloodClaimed)
+				{
+					GS->bFirstBloodClaimed = true;
+					bIsFirstBlood = true;
+				}
+			}
+		}
+
+		// Killer-only Client RPC: Kill Hitmarker + ELIMINATED + XP + MultiKill/Streak banners + local SFX
+		if (KillerPawn != nullptr)
+		{
+			FKillConfirmData Confirm;
+			Confirm.TargetType = EKillTargetType::Player;
+			Confirm.WeaponSource = WeaponSource;
+			Confirm.VictimName = VictimName;
+			Confirm.XPReward = PlayerKillXP;
+			Confirm.bIsHeadshot = bHeadshotKill;
+			Confirm.MultiKillEvent = MultiKillEvt;
+			Confirm.StreakEvent = StreakEvt;
+			Confirm.bIsFirstBlood = bIsFirstBlood;
+			Confirm.bIsShutdown = bWasShutdown;
+			KillerPawn->Client_NotifyKillConfirmed(Confirm);
+		}
+
+		// Global Special Kill callout for match-wide hype (First Blood / Shutdown / Multi / Streak)
+		if (GS != nullptr)
+		{
+			if (bIsFirstBlood)
+			{
+				GS->Multicast_BroadcastSpecialKill(KillerName, KillerTeam, ESpecialKillEvent::FirstBlood);
+			}
+			else if (bWasShutdown)
+			{
+				GS->Multicast_BroadcastSpecialKill(KillerName, KillerTeam, ESpecialKillEvent::Shutdown);
+			}
+			else if (MultiKillEvt != ESpecialKillEvent::None)
+			{
+				GS->Multicast_BroadcastSpecialKill(KillerName, KillerTeam, MultiKillEvt);
+			}
+			else if (StreakEvt != ESpecialKillEvent::None)
+			{
+				GS->Multicast_BroadcastSpecialKill(KillerName, KillerTeam, StreakEvt);
 			}
 		}
 	}
@@ -473,6 +584,22 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 		}
 	}
 
+	// Broadcast structured Kill Feed entry to ALL clients
+	if (GS != nullptr)
+	{
+		FKillFeedEvent FeedEvt;
+		FeedEvt.KillerName = KillerName;
+		FeedEvt.KillerTeam = KillerTeam;
+		FeedEvt.VictimName = VictimName;
+		FeedEvt.VictimTeam = VictimTeam;
+		FeedEvt.WeaponSource = WeaponSource;
+		FeedEvt.TargetType = EKillTargetType::Player;
+		FeedEvt.bIsHeadshot = bHeadshotKill;
+		FeedEvt.bIsShutdown = bWasShutdown;
+		FeedEvt.KillerPlayerId = KillerPlayerId;
+		GS->Multicast_BroadcastKillFeed(FeedEvt);
+	}
+
 	FTimerHandle& Handle = PendingRespawns.FindOrAdd(DeadPlayer);
 	FTimerDelegate RespawnDel = FTimerDelegate::CreateUObject(this, &ATPSAOSGameMode::RespawnPlayer, DeadPlayer);
 	GetWorld()->GetTimerManager().SetTimer(Handle, RespawnDel, RespawnDelay, false);
@@ -480,6 +607,7 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 
 void ATPSAOSGameMode::RespawnPlayer(ATPS_Player* Player)
 {
+	PendingRespawns.Remove(Player);
 	if (Player == nullptr || !IsValid(Player))
 	{
 		return;
@@ -550,8 +678,42 @@ void ATPSAOSGameMode::NotifyTurretDestroyed(ATurretActor* DestroyedTurret)
 	}
 
 	const ETeamType DamagedTeam = DestroyedTurret->Team;
+	const FString TeamStr = (DamagedTeam == ETeamType::Blue) ? TEXT("Blue") : TEXT("Red");
 
-	// Design doc 12.2: destroying 1 or more turrets removes Core immunity
+	// Count total & destroyed turrets for this team
+	int32 TotalTeamTurrets = 0;
+	int32 DestroyedTeamTurrets = 0;
+	for (TActorIterator<ATurretActor> It(GetWorld()); It; ++It)
+	{
+		if (ATurretActor* Turret = *It)
+		{
+			if (Turret->Team == DamagedTeam)
+			{
+				TotalTeamTurrets++;
+				if (Turret->IsDestroyed() || Turret == DestroyedTurret)
+				{
+					DestroyedTeamTurrets++;
+				}
+			}
+		}
+	}
+
+	const int32 RequiredCount = (TotalTeamTurrets > 0)
+		? FMath::Min(RequiredDestroyedTurretsForCore, TotalTeamTurrets)
+		: RequiredDestroyedTurretsForCore;
+
+	if (DestroyedTeamTurrets < RequiredCount)
+	{
+		if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
+		{
+			GS->Multicast_BroadcastAnnouncement(FText::FromString(
+				FString::Printf(TEXT("%s Turret Destroyed (%d/%d)! %s Core Shield Active!"),
+					*TeamStr, DestroyedTeamTurrets, RequiredCount, *TeamStr)));
+		}
+		return;
+	}
+
+	// Required number of turrets (2) destroyed -> drop Core immunity shield!
 	for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
 	{
 		if (AProductionCore* Core = *It)
@@ -561,9 +723,9 @@ void ATPSAOSGameMode::NotifyTurretDestroyed(ATurretActor* DestroyedTurret)
 				Core->SetImmune(false);
 				if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
 				{
-					const FString TeamStr = (DamagedTeam == ETeamType::Blue) ? TEXT("Blue") : TEXT("Red");
 					GS->Multicast_BroadcastAnnouncement(FText::FromString(
-						FString::Printf(TEXT("%s Turret Destroyed! %s Core is now vulnerable!"), *TeamStr, *TeamStr)));
+						FString::Printf(TEXT("All %s Turrets Destroyed (%d/%d)! %s Core Shield DOWN!"),
+							*TeamStr, DestroyedTeamTurrets, RequiredCount, *TeamStr)));
 				}
 			}
 		}
@@ -577,7 +739,27 @@ void ATPSAOSGameMode::NotifyCoreDestroyed(AProductionCore* DestroyedCore)
 		return;
 	}
 
+	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr || GS->MatchPhase == EMatchPhase::Ended || GS->bEndCinematicActive)
+	{
+		return;
+	}
+
+	// Cancel all pending respawns so no player respawns over the cinematic camera
+	if (GetWorld() != nullptr)
+	{
+		for (auto& Pair : PendingRespawns)
+		{
+			GetWorld()->GetTimerManager().ClearTimer(Pair.Value);
+		}
+		PendingRespawns.Empty();
+	}
+
 	const ETeamType Winner = (DestroyedCore->Team == ETeamType::Blue) ? ETeamType::Red : ETeamType::Blue;
+	const FVector CoreLoc = DestroyedCore->GetActorLocation();
+	const FVector ImpactLoc = DestroyedCore->GetLastHitImpactPoint();
+	GS->TriggerCoreDestructionCinematic(DestroyedCore->Team, Winner, CoreLoc, ImpactLoc);
+
 	const FString WinnerStr = (Winner == ETeamType::Blue) ? TEXT("Blue Team Wins! (Core Destroyed)") : TEXT("Red Team Wins! (Core Destroyed)");
 	EndMatchWithWinner(Winner, FText::FromString(WinnerStr));
 }
@@ -740,14 +922,20 @@ void ATPSAOSGameMode::EvaluateTimeoutWinner()
 void ATPSAOSGameMode::EndMatchWithWinner(ETeamType Winner, const FText& Reason)
 {
 	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
-	if (GS == nullptr || GS->MatchPhase == EMatchPhase::Ended)
+	if (GS == nullptr)
 	{
 		return;
 	}
-
-	GS->MatchPhase = EMatchPhase::Ended;
-	GS->WinningTeam = Winner;
-	GS->Multicast_BroadcastAnnouncement(Reason);
+	if (GS->MatchPhase == EMatchPhase::Ended && !GS->bEndCinematicActive)
+	{
+		return;
+	}
+	if (GS->MatchPhase != EMatchPhase::Ended)
+	{
+		GS->MatchPhase = EMatchPhase::Ended;
+		GS->WinningTeam = Winner;
+		GS->Multicast_BroadcastAnnouncement(Reason);
+	}
 }
 
 bool ATPSAOSGameMode::TryFindGround(const FVector& TargetXY, float FallbackZ, FVector& OutImpactPoint) const

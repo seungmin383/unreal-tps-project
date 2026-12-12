@@ -54,6 +54,9 @@ protected:
 	bool HasLineOfSightToTarget(const ATPS_Player* BotPawn, const AActor* Target) const;
 	FVector GetFriendlyCoreLocation(ETeamType InTeam) const;
 	void UpdateTraitAutoSelection(ATPS_Player* BotPawn);
+	bool RequestNavMove(const FVector& RawDest, float AcceptanceRadius, float RepathInterval, float GoalShiftThreshold = 140.f);
+	void ClearNavMoveState();
+	void UpdateStuckRecovery(ATPS_Player* BotPawn, float DeltaTime);
 
 protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Bot|AI")
@@ -72,4 +75,13 @@ protected:
 	float StrafeDir = 1.f;
 	float StrafeSwitchTimer = 1.5f;
 	float TargetScanTimer = 0.f;
+
+	// Throttled NavMesh pathing & stuck-recovery state
+	FVector LastMoveGoal = FVector::ZeroVector;
+	float NextRepathTime = 0.f;
+	bool bHasActiveMoveGoal = false;
+
+	FVector StuckCheckLoc = FVector::ZeroVector;
+	float StuckCheckTimer = 0.f;
+	bool bStuckCheckInitialized = false;
 };

@@ -1,0 +1,74 @@
+[
+  {
+    "model_id": "SM_BossDockingPad_A",
+    "subfolder": "Industrial",
+    "budget_tris": "1500~4000",
+    "verts": 336,
+    "tris": 552,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 0,
+    "actual_cm": [
+      1100.0,
+      1100.0,
+      14.0
+    ],
+    "target_cm": [
+      1100,
+      1100,
+      12
+    ],
+    "min_z_cm": 0.0,
+    "raw_path": "ArtSource/Sector09/Raw/SM_BossDockingPad_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_BossDockingPad_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_BossDockingPad_A.fbx"
+  },
+  {
+    "model_id": "SM_BossRig_Tower_A",
+    "subfolder": "Industrial",
+    "budget_tris": "2500~6000",
+    "verts": 448,
+    "tris": 784,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 0,
+    "actual_cm": [
+      406.9,
+      287.5,
+      937.0
+    ],
+    "target_cm": [
+      360,
+      260,
+      920
+    ],
+    "min_z_cm": 0.0,
+    "raw_path": "ArtSource/Sector09/Raw/SM_BossRig_Tower_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_BossRig_Tower_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_BossRig_Tower_A.fbx"
+  },
+  {
+    "model_id": "SM_BossRig_Bridge_A",
+    "subfolder": "Industrial",
+    "budget_tris": "3000~7000",
+    "verts": 848,
+    "tris": 1440,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 0,
+    "actual_cm": [
+      361.3,
+      1550.0,
+      444.5
+    ],
+    "target_cm": [
+      460,
+      1540,
+      380
+    ],
+    "min_z_cm": -242.0,
+    "raw_path": "ArtSource/Sector09/Raw/SM_BossRig_Bridge_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_BossRig_Bridge_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_BossRig_Bridge_A.fbx"
+  }
+]

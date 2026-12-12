@@ -6,6 +6,10 @@
 #include "TPSAOSHUD.generated.h"
 
 class ULobbyWidget;
+class UTexture2D;
+class SWidget;
+class STextBlock;
+class SBorder;
 
 UCLASS()
 class MIDDLE_TEST_API ATPSAOSHUD : public AHUD
@@ -14,9 +18,37 @@ class MIDDLE_TEST_API ATPSAOSHUD : public AHUD
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
 	virtual void DrawHUD() override;
+
+	/** Allows blueprint/debug override in addition to holding Tab */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|Scoreboard")
+	bool bForceShowScoreboard = false;
+
+	/** Optional radial speed lines (disabled by default for tactical SF shooter aesthetic) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|SprintEffect")
+	bool bEnableSprintSpeedLines = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|SprintEffect")
+	int32 SpeedLineCount = 24;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|SprintEffect")
+	float SpeedLineMaxAlpha = 0.11f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|SprintEffect")
+	float SpeedLineBaseHalfWidth = 1.6f;
+
+	/** Configurable Kill Feed parameters */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|KillFeed")
+	int32 MaxKillFeedEntries = 5;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD|KillFeed")
+	float KillFeedDuration = 5.0f;
+
+	UFUNCTION(BlueprintPure, Category = "HUD|Scoreboard")
+	bool IsScoreboardVisible() const { return bScoreboardVisibleThisFrame; }
 
 protected:
 	UFUNCTION()
@@ -25,12 +57,32 @@ protected:
 	UFUNCTION()
 	void HandleHitMarker(float DamageDealt, bool bIsHeadshot);
 
+	UFUNCTION()
+	void HandleKillConfirmed(const FKillConfirmData& ConfirmData);
+
+	UFUNCTION()
+	void HandleKillFeedReceived(const FKillFeedEvent& KillEvent);
+
+	UFUNCTION()
+	void HandleSpecialKillBroadcast(const FString& KillerName, ETeamType KillerTeam, ESpecialKillEvent SpecialEvent);
+
 	void EnsureDelegatesBound();
 	void UpdateLobbyUI(EMatchPhase Phase);
+	void UpdateNightVisionPromptUI();
+	void DrawSprintSpeedLines();
 	void DrawWorldHealthBars();
 	void DrawOverheadHealthBar(const FVector& WorldPos, float Ratio, float BarWidth, float BarHeight,
 	                           const FLinearColor& FillColor, const FString& TopLabel = TEXT(""),
 	                           int32 SegmentCount = 0, float MaxDrawDist = 8000.f);
+	void DrawTabScoreboard();
+	void DrawTacticalMinimap();
+	void DrawBossHealthBar();
+	void DrawDamageFeedback();
+	void DrawCombatFeed();
+	void DrawKillConfirmation();
+	void DrawSpecialKillBanner();
+	void DrawBorderedBox(float X, float Y, float Width, float Height,
+	                     const FLinearColor& FillColor, const FLinearColor& BorderColor, float Thickness = 1.5f);
 
 protected:
 	UPROPERTY()
@@ -46,4 +98,53 @@ protected:
 	float HitMarkerExpireTime = 0.f;
 	float LastHitDamage = 0.f;
 	bool bLastHitHeadshot = false;
+	bool bScoreboardVisibleThisFrame = false;
+
+	TSharedPtr<SWidget> NightVisionPromptRoot;
+	TSharedPtr<SBorder> NightVisionPromptBox;
+	TSharedPtr<STextBlock> NightVisionPromptText;
+
+	struct FFeedEntry
+	{
+		FString Text;
+		float ExpireTime = 0.f;
+	};
+	TArray<FFeedEntry> CombatFeed;
+	bool bPlayedMatchEndSting = false;
+
+	UPROPERTY(Transient)
+	UTexture2D* MinimapTexture = nullptr;
+
+	// Structured Kill Feed, Kill Confirmation, and Special Kill Queue (appended at end)
+	bool bPlayerKillBound = false;
+
+	struct FStructuredKillFeedItem
+	{
+		FKillFeedEvent Event;
+		float SpawnTime = 0.f;
+		float ExpireTime = 0.f;
+	};
+	TArray<FStructuredKillFeedItem> StructuredKillFeed;
+
+	// Kill Hitmarker & ELIMINATED + XP Popup
+	float KillHitmarkerExpireTime = 0.f;
+	float KillHitmarkerDuration = 0.55f;
+	bool bKillHitmarkerHeadshot = false;
+	bool bKillHitmarkerMinion = false;
+
+	FKillConfirmData ActiveKillConfirm;
+	float KillConfirmSpawnTime = -10.f;
+	float KillConfirmExpireTime = -10.f;
+
+	struct FQueuedSpecialBanner
+	{
+		FString KillerName;
+		ETeamType KillerTeam = ETeamType::None;
+		ESpecialKillEvent Event = ESpecialKillEvent::None;
+		bool bIsLocalKiller = false;
+	};
+	TArray<FQueuedSpecialBanner> SpecialBannerQueue;
+	FQueuedSpecialBanner ActiveSpecialBanner;
+	float SpecialBannerSpawnTime = -10.f;
+	float SpecialBannerExpireTime = -10.f;
 };

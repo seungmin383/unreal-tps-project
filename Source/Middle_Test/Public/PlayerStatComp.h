@@ -31,17 +31,17 @@ public:
 	float BaseMaxHP = 200.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
-	float HPPerLevel = 10.f;
+	float HPPerLevel = 25.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
-	float DamageBonusPerLevel = 0.05f;
+	float DamageBonusPerLevel = 0.08f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
-	int32 MaxLevel = 5;
+	int32 MaxLevel = 10;
 
-	/** Cumulative XP thresholds for Lv.1..5 */
+	/** Cumulative XP thresholds for Lv.1..10 (1 standard minion wave / player kill = 72 XP) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
-	TArray<int32> LevelXPThresholds = { 0, 100, 250, 450, 700 };
+	TArray<int32> LevelXPThresholds = { 0, 75, 175, 300, 450, 630, 840, 1080, 1360, 1680 };
 
 	/** Assist window in seconds */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
@@ -117,7 +117,7 @@ public:
 	bool HasActiveBarrierShield() const { return BarrierBuffRemaining > 0.f && CurrentShield > 0.f; }
 
 	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
-	float GetAttackSpeedMultiplier() const { return HasOverloadBuff() ? (1.0f + OverloadAttackSpeedBonus) : 1.0f; }
+	float GetAttackSpeedMultiplier() const;
 
 	UFUNCTION(BlueprintPure, Category = "Stats|Buffs")
 	float GetOverloadBuffRemaining() const { return OverloadBuffRemaining; }
@@ -159,10 +159,22 @@ public:
 	int32 GetCurrentXP() const { return CurrentXP; }
 
 	UFUNCTION(BlueprintPure, Category = "Stats")
+	int32 GetCurrentLevelStartXP() const;
+
+	UFUNCTION(BlueprintPure, Category = "Stats")
 	int32 GetNextLevelXP() const;
 
 	UFUNCTION(BlueprintPure, Category = "Stats")
 	int32 GetPendingTraitPoints() const { return PendingTraitPoints; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Traits")
+	int32 GetFirepowerStacks() const { return FirepowerStacks; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Traits")
+	int32 GetMobilityStacks() const { return MobilityStacks; }
+
+	UFUNCTION(BlueprintPure, Category = "Stats|Traits")
+	int32 GetSurvivalStacks() const { return SurvivalStacks; }
 
 	/** Total weapon damage multiplier from Level + Firepower trait stacks */
 	UFUNCTION(BlueprintPure, Category = "Stats")
@@ -229,4 +241,13 @@ protected:
 
 	/** Server-side map of attacker controller -> last damage timestamp */
 	TMap<TWeakObjectPtr<AController>, float> RecentDamagers;
+
+public:
+	/** Attack speed bonus per level (+3% per level) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
+	float AttackSpeedBonusPerLevel = 0.03f;
+
+	/** Simple stat-only leveling by default (no trait selection popup) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Stats|Config")
+	bool bEnableTraitSelection = false;
 };

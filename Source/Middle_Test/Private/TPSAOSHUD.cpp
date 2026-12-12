@@ -8,6 +8,7 @@
 #include "PlayerStatComp.h"
 #include "ProductionCore.h"
 #include "RobotMinion.h"
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameState.h"
 #include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
@@ -16,13 +17,32 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
 
 void ATPSAOSHUD::BeginPlay()
 {
 	Super::BeginPlay();
 	EnsureDelegatesBound();
+}
+
+void ATPSAOSHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (NightVisionPromptRoot.IsValid() && GEngine != nullptr && GEngine->GameViewport != nullptr)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(NightVisionPromptRoot.ToSharedRef());
+	}
+	NightVisionPromptRoot.Reset();
+	NightVisionPromptBox.Reset();
+	NightVisionPromptText.Reset();
+	Super::EndPlay(EndPlayReason);
 }
 
 void ATPSAOSHUD::EnsureDelegatesBound()
@@ -32,18 +52,25 @@ void ATPSAOSHUD::EnsureDelegatesBound()
 		if (ATPSAOSGameState* GS = GetWorld()->GetGameState<ATPSAOSGameState>())
 		{
 			GS->OnMatchAnnouncement.AddDynamic(this, &ATPSAOSHUD::HandleMatchAnnouncement);
+			GS->OnKillFeedReceived.AddDynamic(this, &ATPSAOSHUD::HandleKillFeedReceived);
+			GS->OnSpecialKillBroadcast.AddDynamic(this, &ATPSAOSHUD::HandleSpecialKillBroadcast);
 			bGameStateBound = true;
 		}
 	}
 
-	if (!bPlayerCombatBound && GetOwningPawn() != nullptr)
+	if (GetOwningPawn() != nullptr)
 	{
 		if (ATPS_Player* Player = Cast<ATPS_Player>(GetOwningPawn()))
 		{
-			if (Player->playerCombatComponent != nullptr)
+			if (!bPlayerCombatBound && Player->playerCombatComponent != nullptr)
 			{
 				Player->playerCombatComponent->OnHitMarker.AddDynamic(this, &ATPSAOSHUD::HandleHitMarker);
 				bPlayerCombatBound = true;
+			}
+			if (!bPlayerKillBound)
+			{
+				Player->OnKillConfirmed.AddDynamic(this, &ATPSAOSHUD::HandleKillConfirmed);
+				bPlayerKillBound = true;
 			}
 		}
 	}
@@ -54,7 +81,17 @@ void ATPSAOSHUD::HandleMatchAnnouncement(const FText& Message)
 	LastAnnouncement = Message;
 	if (GetWorld() != nullptr)
 	{
-		AnnouncementExpireTime = GetWorld()->GetTimeSeconds() + 4.5f;
+		const float Now = GetWorld()->GetTimeSeconds();
+		AnnouncementExpireTime = Now + 4.5f;
+
+		FFeedEntry Entry;
+		Entry.Text = Message.ToString();
+		Entry.ExpireTime = Now + 8.0f;
+		CombatFeed.Add(Entry);
+		if (CombatFeed.Num() > 4)
+		{
+			CombatFeed.RemoveAt(0);
+		}
 	}
 }
 
@@ -64,7 +101,7 @@ void ATPSAOSHUD::HandleHitMarker(float DamageDealt, bool bIsHeadshot)
 	bLastHitHeadshot = bIsHeadshot;
 	if (GetWorld() != nullptr)
 	{
-		HitMarkerExpireTime = GetWorld()->GetTimeSeconds() + 0.35f;
+		HitMarkerExpireTime = GetWorld()->GetTimeSeconds() + (bIsHeadshot ? 0.48f : 0.32f);
 	}
 }
 
@@ -114,6 +151,70 @@ void ATPSAOSHUD::UpdateLobbyUI(EMatchPhase Phase)
 	}
 }
 
+void ATPSAOSHUD::UpdateNightVisionPromptUI()
+{
+	if (GetWorld() == nullptr || GEngine == nullptr || GEngine->GameViewport == nullptr)
+	{
+		return;
+	}
+
+	const ATPSAOSGameState* GS = GetWorld()->GetGameState<ATPSAOSGameState>();
+	const ATPS_Player* LocalPlayer = Cast<ATPS_Player>(GetOwningPawn());
+	const bool bNightRecommended = (GS != nullptr) && GS->IsNightVisionRecommended();
+	const bool bNVGActive = (LocalPlayer != nullptr) && LocalPlayer->IsNightVisionActive();
+
+	if (!bNightRecommended && !bNVGActive)
+	{
+		if (NightVisionPromptBox.IsValid())
+		{
+			NightVisionPromptBox->SetVisibility(EVisibility::Collapsed);
+		}
+		return;
+	}
+
+	if (!NightVisionPromptRoot.IsValid())
+	{
+		SAssignNew(NightVisionPromptRoot, SOverlay)
+		.Visibility(EVisibility::HitTestInvisible)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Top)
+		.Padding(FMargin(0.f, 74.f, 0.f, 0.f))
+		[
+			SAssignNew(NightVisionPromptBox, SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.02f, 0.08f, 0.03f, 0.84f))
+			.Padding(FMargin(22.f, 10.f))
+			[
+				SAssignNew(NightVisionPromptText, STextBlock)
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
+				.ColorAndOpacity(FLinearColor(0.28f, 1.0f, 0.42f, 1.0f))
+				.Justification(ETextJustify::Center)
+			]
+		];
+
+		GEngine->GameViewport->AddViewportWidgetContent(NightVisionPromptRoot.ToSharedRef(), 50);
+	}
+
+	if (NightVisionPromptBox.IsValid() && NightVisionPromptText.IsValid())
+	{
+		NightVisionPromptBox->SetVisibility(EVisibility::HitTestInvisible);
+		if (bNVGActive)
+		{
+			NightVisionPromptBox->SetBorderBackgroundColor(FLinearColor(0.02f, 0.12f, 0.04f, 0.65f));
+			NightVisionPromptText->SetColorAndOpacity(FLinearColor(0.35f, 1.0f, 0.45f, 0.92f));
+			NightVisionPromptText->SetText(FText::FromString(TEXT("야간 투시경 활성화됨  [N] 해제")));
+		}
+		else
+		{
+			const float Pulse = 0.72f + 0.28f * FMath::Sin(GetWorld()->GetTimeSeconds() * 4.5f);
+			NightVisionPromptBox->SetBorderBackgroundColor(FLinearColor(0.02f, 0.08f, 0.03f, 0.84f * Pulse));
+			NightVisionPromptText->SetColorAndOpacity(FLinearColor(0.30f, 1.0f, 0.45f, 1.0f));
+			NightVisionPromptText->SetText(FText::FromString(TEXT("N을 눌러서 야간 투시경을 활성화하세요")));
+		}
+	}
+}
+
 void ATPSAOSHUD::DrawHUD()
 {
 	Super::DrawHUD();
@@ -130,12 +231,133 @@ void ATPSAOSHUD::DrawHUD()
 		UpdateLobbyUI(GSCheck->MatchPhase);
 		if (GSCheck->MatchPhase == EMatchPhase::Waiting)
 		{
+			bScoreboardVisibleThisFrame = false;
+			if (NightVisionPromptBox.IsValid())
+			{
+				NightVisionPromptBox->SetVisibility(EVisibility::Collapsed);
+			}
+			return;
+		}
+
+		// Match-End Core Destruction Cinematic HUD mode:
+		// Hide ALL combat UI cleanly and reveal un-inverted VICTORY/DEFEAT only after full-screen inversion completes!
+		if (GSCheck->bEndCinematicActive)
+		{
+			// Clear any active kill popups / banners so they never obstruct the match-end cinematic
+			KillHitmarkerExpireTime = -10.f;
+			KillConfirmExpireTime = -10.f;
+			SpecialBannerExpireTime = -10.f;
+			SpecialBannerQueue.Empty();
+			if (NightVisionPromptBox.IsValid())
+			{
+				NightVisionPromptBox->SetVisibility(EVisibility::Collapsed);
+			}
+
+			const float W = Canvas->SizeX;
+			const float H = Canvas->SizeY;
+			const float Elapsed = GSCheck->GetEndCinematicElapsed();
+			UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
+
+			// Smooth cinematic letterbox bars during 0.0 .. 0.85s
+			const float BarAlpha = FMath::Clamp(Elapsed / 0.85f, 0.f, 1.f);
+			const float BarH = 54.f * BarAlpha;
+			DrawRect(FLinearColor(0.01f, 0.015f, 0.025f, 0.92f * BarAlpha), 0.f, 0.f, W, BarH);
+			DrawRect(FLinearColor(0.01f, 0.015f, 0.025f, 0.92f * BarAlpha), 0.f, H - BarH, W, BarH);
+
+			// Delay VICTORY / DEFEAT reveal until full-screen color inversion finishes
+			if (GSCheck->IsEndCinematicResultReady())
+			{
+				ETeamType LocalTeam = ETeamType::Blue;
+				if (const APawn* P = GetOwningPawn())
+				{
+					LocalTeam = TPSAOSTeamUtils::GetActorTeam(P);
+				}
+				else if (const APlayerController* PC = GetOwningPlayerController())
+				{
+					if (const ATPSAOSPlayerState* PS = PC->GetPlayerState<ATPSAOSPlayerState>())
+					{
+						LocalTeam = PS->Team;
+					}
+				}
+
+				const bool bIsDraw = (GSCheck->WinningTeam != ETeamType::Blue && GSCheck->WinningTeam != ETeamType::Red);
+				const bool bLocalWon = (!bIsDraw && GSCheck->WinningTeam == LocalTeam);
+
+				if (!bPlayedMatchEndSting)
+				{
+					bPlayedMatchEndSting = true;
+					TPSAOSFeel::PlayMatchOutcomeSting(GetWorld(), bLocalWon);
+				}
+
+				const float SinceReveal = FMath::Max(0.f, Elapsed - GSCheck->ResultUIDelay);
+				const float AnimT = FMath::Clamp(SinceReveal / 0.55f, 0.f, 1.f);
+				const float EaseAlpha = FMath::SmoothStep(0.f, 1.f, AnimT);
+				const float TextScale = FMath::Lerp(1.26f, 1.0f, EaseAlpha);
+
+				const FString MainTitle = bIsDraw ? TEXT("MATCH DRAW") : (bLocalWon ? TEXT("VICTORY") : TEXT("DEFEAT"));
+				const FString SubTitle = (GSCheck->WinningTeam == ETeamType::Blue)
+					? TEXT("BLUE TEAM DESTROYED THE ENEMY CORE")
+					: ((GSCheck->WinningTeam == ETeamType::Red) ? TEXT("RED TEAM DESTROYED THE ENEMY CORE") : TEXT("BATTLE CONCLUDED"));
+
+				const FLinearColor AccentCol = bIsDraw
+					? FLinearColor(1.0f, 0.84f, 0.28f, EaseAlpha)
+					: (bLocalWon ? FLinearColor(0.20f, 0.82f, 1.0f, EaseAlpha) : FLinearColor(1.0f, 0.24f, 0.20f, EaseAlpha));
+
+				const float BoxW = 580.f * FMath::Lerp(0.88f, 1.0f, EaseAlpha);
+				const float BoxH = 156.f * FMath::Lerp(0.88f, 1.0f, EaseAlpha);
+				const float BoxX = W * 0.5f - BoxW * 0.5f;
+				const float BoxY = H * 0.34f;
+
+				DrawBorderedBox(BoxX, BoxY, BoxW, BoxH, FLinearColor(0.02f, 0.04f, 0.08f, 0.86f * EaseAlpha), AccentCol, 2.8f);
+				DrawRect(AccentCol, BoxX + 18.f, BoxY + 12.f, BoxW - 36.f, 3.f);
+
+				float TW = 0.f, TH = 0.f;
+				GetTextSize(MainTitle, TW, TH, Font, 2.5f * TextScale);
+				DrawText(MainTitle, AccentCol, W * 0.5f - TW * 0.5f, BoxY + 26.f, Font, 2.5f * TextScale);
+
+				float SW = 0.f, SH = 0.f;
+				GetTextSize(SubTitle, SW, SH, Font, 1.05f);
+				DrawText(SubTitle, FLinearColor(0.92f, 0.95f, 1.0f, 0.95f * EaseAlpha), W * 0.5f - SW * 0.5f, BoxY + 86.f, Font, 1.05f);
+
+				const FString ScoreLine = FString::Printf(TEXT("FINAL KILLS   BLUE %d  -  %d RED"), GSCheck->BlueKills, GSCheck->RedKills);
+				float KW = 0.f, KH = 0.f;
+				GetTextSize(ScoreLine, KW, KH, Font, 1.0f);
+				DrawText(ScoreLine, FLinearColor(0.80f, 0.88f, 0.96f, 0.90f * EaseAlpha), W * 0.5f - KW * 0.5f, BoxY + 116.f, Font, 1.0f);
+
+				// Enable Hold-[TAB] scoreboard after 5.0s
+				if (Elapsed >= 5.0f)
+				{
+					APlayerController* PC = GetOwningPlayerController();
+					const bool bTabHeld = (PC != nullptr && PC->IsInputKeyDown(EKeys::Tab));
+					bScoreboardVisibleThisFrame = bForceShowScoreboard || bTabHeld;
+					if (bScoreboardVisibleThisFrame)
+					{
+						DrawTabScoreboard();
+					}
+					else
+					{
+						const FString TabHint = TEXT("HOLD [TAB] FOR MATCH STATS");
+						float HW = 0.f, HH = 0.f;
+						GetTextSize(TabHint, HW, HH, Font, 0.92f);
+						DrawText(TabHint, FLinearColor(0.75f, 0.84f, 0.94f, 0.85f), W * 0.5f - HW * 0.5f, BoxY + BoxH + 16.f, Font, 0.92f);
+					}
+				}
+			}
+			else
+			{
+				bScoreboardVisibleThisFrame = false;
+			}
 			return;
 		}
 	}
 
+	UpdateNightVisionPromptUI();
+
 	// 0) World-space projected overhead Health Bars (Minions on damage, Turrets/Boss/Players/Cores always)
 	DrawWorldHealthBars();
+
+	// 0.5) Radial sprint / dash speed lines around viewport edges (drawn behind HUD panels)
+	DrawSprintSpeedLines();
 
 	const float W = Canvas->SizeX;
 	const float H = Canvas->SizeY;
@@ -159,30 +381,53 @@ void ATPSAOSHUD::DrawHUD()
 			GS->RedCoreHPRatio * 100.f
 		);
 
-		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), W * 0.5f - 280.f, 16.f, 560.f, 36.f);
-		DrawText(TopBar, FLinearColor::White, W * 0.5f - 250.f, 24.f, Font, 1.15f);
+		DrawBorderedBox(W * 0.5f - 285.f, 14.f, 570.f, 38.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.78f), FLinearColor(0.28f, 0.58f, 0.85f, 0.85f), 1.5f);
+		DrawText(TopBar, FLinearColor::White, W * 0.5f - 252.f, 24.f, Font, 1.15f);
 
-		if (GS->bIsBossActive)
-		{
-			DrawText(TEXT("CENTRAL BOSS ACTIVE!"), FLinearColor(1.f, 0.6f, 0.1f, 1.f), W * 0.5f - 95.f, 58.f, Font, 1.1f);
-		}
-		else if (GS->BlueWaveBuffRemaining > 0.f || GS->RedWaveBuffRemaining > 0.f)
+		DrawBossHealthBar();
+
+		if (GS->BlueWaveBuffRemaining > 0.f || GS->RedWaveBuffRemaining > 0.f)
 		{
 			const FString BuffStr = (GS->BlueWaveBuffRemaining > 0.f)
 				? FString::Printf(TEXT("BLUE WAVE BUFF: %.0fs"), GS->BlueWaveBuffRemaining)
 				: FString::Printf(TEXT("RED WAVE BUFF: %.0fs"), GS->RedWaveBuffRemaining);
-			DrawText(BuffStr, FLinearColor::Yellow, W * 0.5f - 95.f, 58.f, Font, 1.1f);
+			DrawText(BuffStr, FLinearColor::Yellow, W * 0.5f - 95.f, 94.f, Font, 1.05f);
 		}
 
 		if (GS->MatchPhase == EMatchPhase::Ended)
 		{
+			const ATPS_Player* LocalPlayer = Cast<ATPS_Player>(GetOwningPawn());
+			const ETeamType LocalTeam = LocalPlayer ? TPSAOSTeamUtils::GetActorTeam(LocalPlayer) : ETeamType::Blue;
+			const bool bLocalWon = (GS->WinningTeam == LocalTeam);
+			if (!bPlayedMatchEndSting)
+			{
+				bPlayedMatchEndSting = true;
+				TPSAOSFeel::PlayMatchOutcomeSting(GetWorld(), bLocalWon);
+			}
+
 			const FString WinStr = (GS->WinningTeam == ETeamType::Blue)
-				? TEXT("BLUE TEAM VICTORY!")
-				: ((GS->WinningTeam == ETeamType::Red) ? TEXT("RED TEAM VICTORY!") : TEXT("MATCH DRAW"));
-			DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.7f), W * 0.5f - 220.f, H * 0.35f, 440.f, 64.f);
-			DrawText(WinStr, FLinearColor::Yellow, W * 0.5f - 150.f, H * 0.35f + 18.f, Font, 1.8f);
+				? TEXT("BLUE TEAM VICTORY")
+				: ((GS->WinningTeam == ETeamType::Red) ? TEXT("RED TEAM VICTORY") : TEXT("MATCH DRAW"));
+			const FLinearColor AccentCol = (GS->WinningTeam == ETeamType::Blue)
+				? FLinearColor(0.18f, 0.72f, 1.0f, 1.f)
+				: ((GS->WinningTeam == ETeamType::Red) ? FLinearColor(1.0f, 0.28f, 0.22f, 1.f) : FLinearColor(1.0f, 0.82f, 0.25f, 1.f));
+			DrawBorderedBox(W * 0.5f - 260.f, H * 0.32f, 520.f, 108.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.88f), AccentCol, 2.5f);
+			DrawText(WinStr, AccentCol, W * 0.5f - 165.f, H * 0.32f + 18.f, Font, 1.85f);
+			const FString ScoreLine = FString::Printf(TEXT("FINAL KILLS  BLUE %d  -  %d RED   |   HOLD [TAB] FOR STATS"), GS->BlueKills, GS->RedKills);
+			DrawText(ScoreLine, FLinearColor(0.85f, 0.90f, 0.96f, 0.95f), W * 0.5f - 210.f, H * 0.32f + 70.f, Font, 0.98f);
+		}
+		else
+		{
+			bPlayedMatchEndSting = false;
 		}
 	}
+
+	// Directional damage indicator & low-HP vignette
+	DrawDamageFeedback();
+
+	// Dedicated Kill Confirmation (Crimson Kill Hitmarker + ELIMINATED + XP) & Special Kill Banner Queue
+	DrawKillConfirmation();
+	DrawSpecialKillBanner();
 
 	// Announcement banner
 	if (Now < AnnouncementExpireTime && !LastAnnouncement.IsEmpty())
@@ -191,17 +436,54 @@ void ATPSAOSHUD::DrawHUD()
 		DrawText(LastAnnouncement.ToString(), FLinearColor::Yellow, W * 0.5f - 240.f, 94.f, Font, 1.05f);
 	}
 
-	// 2) Hitmarker at screen center
+	// 2) Hitmarker at screen center (Overwatch-style bold double-X red pop for headshots)
 	if (Now < HitMarkerExpireTime)
 	{
-		const FLinearColor Color = bLastHitHeadshot ? FLinearColor::Red : FLinearColor::White;
 		const float CX = W * 0.5f;
 		const float CY = H * 0.5f;
-		DrawLine(CX - 10.f, CY - 10.f, CX - 4.f, CY - 4.f, Color, 2.f);
-		DrawLine(CX + 10.f, CY - 10.f, CX + 4.f, CY - 4.f, Color, 2.f);
-		DrawLine(CX - 10.f, CY + 10.f, CX - 4.f, CY + 4.f, Color, 2.f);
-		DrawLine(CX + 10.f, CY + 10.f, CX + 4.f, CY + 4.f, Color, 2.f);
-		DrawText(FString::Printf(TEXT("%.0f"), LastHitDamage), Color, CX + 14.f, CY - 12.f, Font, 1.1f);
+		const float TotalDur = bLastHitHeadshot ? 0.48f : 0.32f;
+		const float LifeFrac = FMath::Clamp((HitMarkerExpireTime - Now) / TotalDur, 0.f, 1.f);
+		const float Alpha = FMath::Clamp(LifeFrac * 1.4f, 0.f, 1.f);
+
+		if (bLastHitHeadshot)
+		{
+			const float Pop = 1.0f + 0.38f * (LifeFrac * LifeFrac);
+			const float In1 = 7.f * Pop;
+			const float Out1 = 22.f * Pop;
+			const float In2 = 25.f * Pop;
+			const float Out2 = 31.f * Pop;
+
+			const FLinearColor ShadowCol(0.f, 0.f, 0.f, 0.75f * Alpha);
+			const FLinearColor MainRed(1.0f, 0.08f, 0.06f, Alpha);
+			const FLinearColor OuterRed(1.0f, 0.28f, 0.12f, 0.92f * Alpha);
+
+			// Bold primary red X with dark drop shadow
+			const float Dirs[4][2] = { { -1.f, -1.f }, { 1.f, -1.f }, { -1.f, 1.f }, { 1.f, 1.f } };
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float DX = Dirs[i][0];
+				const float DY = Dirs[i][1];
+				DrawLine(CX + DX * Out1 + 1.5f, CY + DY * Out1 + 1.5f, CX + DX * In1 + 1.5f, CY + DY * In1 + 1.5f, ShadowCol, 5.0f);
+				DrawLine(CX + DX * Out1, CY + DY * Out1, CX + DX * In1, CY + DY * In1, MainRed, 4.0f);
+				// Overwatch-style outer accent ticks
+				DrawLine(CX + DX * Out2, CY + DY * Out2, CX + DX * In2, CY + DY * In2, OuterRed, 2.6f);
+			}
+
+			// Large bold red damage readout with shadow
+			const FString DmgStr = FString::Printf(TEXT("%.0f!"), LastHitDamage);
+			const float TextScale = 1.65f * (0.95f + 0.18f * LifeFrac);
+			DrawText(DmgStr, ShadowCol, CX + 28.f + 1.5f, CY - 24.f + 1.5f, Font, TextScale);
+			DrawText(DmgStr, MainRed, CX + 28.f, CY - 24.f, Font, TextScale);
+		}
+		else
+		{
+			const FLinearColor WhiteCol(1.f, 1.f, 1.f, Alpha);
+			DrawLine(CX - 11.f, CY - 11.f, CX - 4.f, CY - 4.f, WhiteCol, 2.2f);
+			DrawLine(CX + 11.f, CY - 11.f, CX + 4.f, CY - 4.f, WhiteCol, 2.2f);
+			DrawLine(CX - 11.f, CY + 11.f, CX - 4.f, CY + 4.f, WhiteCol, 2.2f);
+			DrawLine(CX + 11.f, CY + 11.f, CX + 4.f, CY + 4.f, WhiteCol, 2.2f);
+			DrawText(FString::Printf(TEXT("%.0f"), LastHitDamage), WhiteCol, CX + 15.f, CY - 12.f, Font, 1.1f);
+		}
 	}
 
 	ATPS_Player* Player = Cast<ATPS_Player>(GetOwningPawn());
@@ -255,10 +537,18 @@ void ATPSAOSHUD::DrawHUD()
 			DrawText(BarrierStr, FLinearColor(0.35f, 0.85f, 1.0f, 1.f), BoxX + 10.f, BuffY + 4.f, Font, 0.92f);
 		}
 
-		// XP bar
-		const int32 NextXP = FMath::Max(1, Stat->GetNextLevelXP());
-		const float XPRatio = FMath::Clamp(static_cast<float>(Stat->GetCurrentXP()) / NextXP, 0.f, 1.f);
-		DrawText(FString::Printf(TEXT("XP %d / %d"), Stat->GetCurrentXP(), NextXP), FLinearColor(0.75f, 0.9f, 1.f, 1.f), BoxX + 12.f, BoxY + 54.f, Font, 0.95f);
+		// XP bar (per-level progress + current ATK/AS stat bonus)
+		const int32 LevelStartXP = Stat->GetCurrentLevelStartXP();
+		const int32 NextXP = Stat->GetNextLevelXP();
+		const bool bIsMaxLevel = (Stat->GetLevel() >= Stat->MaxLevel);
+		const int32 LevelXPProgress = FMath::Max(0, Stat->GetCurrentXP() - LevelStartXP);
+		const int32 LevelXPRequired = FMath::Max(1, NextXP - LevelStartXP);
+		const float XPRatio = bIsMaxLevel ? 1.f : FMath::Clamp(static_cast<float>(LevelXPProgress) / LevelXPRequired, 0.f, 1.f);
+		const int32 AtkBonusPct = FMath::RoundToInt((Stat->GetDamageMultiplier() - 1.f) * 100.f);
+		const FString XPLabel = bIsMaxLevel
+			? FString::Printf(TEXT("MAX LEVEL   (ATK +%d%%)"), AtkBonusPct)
+			: FString::Printf(TEXT("XP %d / %d   (ATK +%d%%)"), LevelXPProgress, LevelXPRequired, AtkBonusPct);
+		DrawText(XPLabel, FLinearColor(0.75f, 0.9f, 1.f, 1.f), BoxX + 12.f, BoxY + 54.f, Font, 0.92f);
 		DrawRect(FLinearColor(0.2f, 0.2f, 0.2f, 0.9f), BoxX + 12.f, BoxY + 74.f, 246.f, 8.f);
 		DrawRect(FLinearColor(0.2f, 0.65f, 1.f, 0.95f), BoxX + 12.f, BoxY + 74.f, 246.f * XPRatio, 8.f);
 
@@ -286,32 +576,53 @@ void ATPSAOSHUD::DrawHUD()
 	// 4) Bottom Center: Dash Cooldown & Move State
 	if (UPlayerMovementComp* Move = Player->playerMovementComponent)
 	{
-		const float CX = W * 0.5f - 90.f;
+		const float CX = W * 0.5f - 96.f;
 		const float CY = H - 72.f;
-		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), CX, CY, 180.f, 46.f);
-
 		const float DashRem = Move->GetDashCooldownRemaining();
-		const FString DashStr = (DashRem <= 0.01f) ? TEXT("DASH [ALT]: READY") : FString::Printf(TEXT("DASH [ALT]: %.1fs"), DashRem);
-		DrawText(DashStr, (DashRem <= 0.01f) ? FLinearColor::Green : FLinearColor::Yellow, CX + 12.f, CY + 8.f, Font, 0.95f);
-		DrawRect(FLinearColor(0.2f, 0.2f, 0.2f, 0.9f), CX + 12.f, CY + 30.f, 156.f, 8.f);
-		DrawRect(FLinearColor(0.2f, 0.9f, 0.9f, 0.95f), CX + 12.f, CY + 30.f, 156.f * (1.f - Move->GetDashCooldownRatio()), 8.f);
+		const FLinearColor DashBorder = (DashRem <= 0.01f)
+			? FLinearColor(0.22f, 0.88f, 0.92f, 0.85f)
+			: FLinearColor(0.35f, 0.42f, 0.52f, 0.70f);
+		DrawBorderedBox(CX, CY, 192.f, 48.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.74f), DashBorder, 1.4f);
+
+		const FString DashStr = (DashRem <= 0.01f) ? TEXT("DASH [ALT]  READY") : FString::Printf(TEXT("DASH [ALT]  %.1fs"), DashRem);
+		DrawText(DashStr, (DashRem <= 0.01f) ? FLinearColor(0.35f, 0.98f, 0.82f, 1.f) : FLinearColor(1.0f, 0.82f, 0.28f, 1.f), CX + 14.f, CY + 8.f, Font, 0.95f);
+		DrawRect(FLinearColor(0.12f, 0.16f, 0.22f, 0.92f), CX + 14.f, CY + 31.f, 164.f, 8.f);
+		DrawRect(FLinearColor(0.22f, 0.88f, 0.95f, 0.95f), CX + 14.f, CY + 31.f, 164.f * (1.f - Move->GetDashCooldownRatio()), 8.f);
 	}
 
-	// 5) Bottom Right: Weapon Slot & Ammo
+	// 5) Bottom Right: 3-Slot Weapon Strip + Active Weapon & Ammo
 	if (UPlayerCombatComp* Combat = Player->playerCombatComponent)
 	{
-		const float RX = W - 260.f;
-		const float RY = H - 100.f;
-		DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.55f), RX, RY, 232.f, 72.f);
+		const float RX = W - 266.f;
+		const float RY = H - 102.f;
+		const int32 ActiveSlot = Combat->GetActiveSlotIndex();
+
+		// 3-slot quick strip
+		static const TCHAR* SlotLabels[3] = { TEXT("1 AR"), TEXT("2 SNIPER"), TEXT("3 BLADE") };
+		for (int32 s = 0; s < 3; ++s)
+		{
+			const float ChipW = 76.f;
+			const float ChipX = RX + s * (ChipW + 5.f);
+			const float ChipY = RY - 28.f;
+			const bool bSel = (s == ActiveSlot);
+			DrawBorderedBox(
+				ChipX, ChipY, ChipW, 22.f,
+				bSel ? FLinearColor(0.10f, 0.32f, 0.50f, 0.92f) : FLinearColor(0.03f, 0.05f, 0.09f, 0.68f),
+				bSel ? FLinearColor(0.32f, 0.88f, 1.0f, 0.95f) : FLinearColor(0.24f, 0.30f, 0.40f, 0.65f),
+				bSel ? 1.6f : 1.0f);
+			DrawText(SlotLabels[s], bSel ? FLinearColor::White : FLinearColor(0.65f, 0.72f, 0.82f, 0.85f), ChipX + 8.f, ChipY + 3.f, Font, 0.84f);
+		}
+
+		DrawBorderedBox(RX, RY, 238.f, 74.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.76f), FLinearColor(0.28f, 0.58f, 0.85f, 0.82f), 1.5f);
 
 		const FWeaponData Weapon = Combat->GetActiveWeaponData();
-		const int32 SlotNum = Combat->GetActiveSlotIndex() + 1;
+		const int32 SlotNum = ActiveSlot + 1;
 		DrawText(FString::Printf(TEXT("[%d] %s"), SlotNum, *Weapon.WeaponName.ToString()), FLinearColor::White, RX + 12.f, RY + 10.f, Font, 1.05f);
 
 		FString AmmoStr;
 		if (Weapon.bIsMelee)
 		{
-			AmmoStr = TEXT("MELEE (UNLIMITED)");
+			AmmoStr = TEXT("MELEE  //  READY");
 		}
 		else if (Combat->IsReloading())
 		{
@@ -319,10 +630,705 @@ void ATPSAOSHUD::DrawHUD()
 		}
 		else
 		{
-			AmmoStr = FString::Printf(TEXT("AMMO: %d / %d  [R]"), Combat->GetCurrentAmmo(), Combat->GetMaxAmmo());
+			AmmoStr = FString::Printf(TEXT("AMMO  %d / %d   [R]"), Combat->GetCurrentAmmo(), Combat->GetMaxAmmo());
 		}
-		DrawText(AmmoStr, Combat->IsReloading() ? FLinearColor::Yellow : FLinearColor(0.85f, 0.95f, 1.f, 1.f), RX + 12.f, RY + 38.f, Font, 1.05f);
+		DrawText(AmmoStr, Combat->IsReloading() ? FLinearColor(1.0f, 0.82f, 0.25f, 1.f) : FLinearColor(0.85f, 0.95f, 1.f, 1.f), RX + 12.f, RY + 39.f, Font, 1.05f);
 	}
+
+	// 6) Top-right Tactical Minimap, Combat Feed & Hold-[TAB] Scoreboard overlay
+	APlayerController* PC = GetOwningPlayerController();
+	const bool bTabHeld = (PC != nullptr && PC->IsInputKeyDown(EKeys::Tab));
+	bScoreboardVisibleThisFrame = bForceShowScoreboard || bTabHeld;
+
+	if (!bScoreboardVisibleThisFrame)
+	{
+		DrawBorderedBox(W - 242.f, 14.f, 224.f, 26.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.78f), FLinearColor(0.26f, 0.56f, 0.84f, 0.85f), 1.2f);
+		DrawText(TEXT("SECTOR-09  //  [TAB] STATS"), FLinearColor(0.84f, 0.92f, 1.0f, 0.95f), W - 228.f, 19.f, Font, 0.86f);
+		DrawTacticalMinimap();
+		DrawCombatFeed();
+	}
+	else
+	{
+		DrawTabScoreboard();
+	}
+}
+
+void ATPSAOSHUD::DrawSprintSpeedLines()
+{
+	if (!bEnableSprintSpeedLines || Canvas == nullptr || GetWorld() == nullptr)
+	{
+		return;
+	}
+
+	const ATPS_Player* Player = Cast<ATPS_Player>(GetOwningPawn());
+	if (Player == nullptr)
+	{
+		return;
+	}
+
+	const float Intensity = Player->GetSprintEffectIntensity();
+	if (Intensity <= 0.02f)
+	{
+		return;
+	}
+
+	const float W = Canvas->SizeX;
+	const float H = Canvas->SizeY;
+	const float CX = W * 0.5f;
+	const float CY = H * 0.5f;
+	const float RX = W * 0.54f;
+	const float RY = H * 0.54f;
+	const float Now = GetWorld()->GetTimeSeconds();
+
+	const float ClampedAlphaScale = FMath::Clamp(Intensity, 0.f, 1.35f);
+	const bool bDashSurge = (Intensity > 1.02f);
+	const int32 NumLines = FMath::Clamp(SpeedLineCount, 8, 96);
+
+	TArray<FCanvasUVTri> Triangles;
+	Triangles.Reserve(NumLines);
+
+	for (int32 i = 0; i < NumLines; ++i)
+	{
+		// Deterministic pseudo-random variation per ray (zero per-ray heap allocations)
+		const float HashA = FMath::Frac(FMath::Sin(static_cast<float>(i) * 12.9898f + 1.23f) * 43758.5453f);
+		const float HashB = FMath::Frac(FMath::Sin(static_cast<float>(i) * 78.233f + 4.56f) * 24634.6345f);
+		const float HashC = FMath::Frac(FMath::Sin(static_cast<float>(i) * 39.425f + 7.89f) * 19341.7321f);
+
+		// Gentle outward streaming cycle along the far viewport perimeter
+		const float StreamRate = (bDashSurge ? 5.0f : 3.4f) + HashA * 1.6f;
+		const float Cycle = FMath::Frac(Now * StreamRate + HashB);
+		const float Pulse = FMath::Sin(Cycle * PI); // 0 -> 1 -> 0 smooth fade in/out
+		if (Pulse <= 0.12f)
+		{
+			continue;
+		}
+
+		const float BaseAngle = (static_cast<float>(i) / static_cast<float>(NumLines)) * TWO_PI;
+		const float AngleJitter = (HashC - 0.5f) * (TWO_PI / static_cast<float>(NumLines)) * 0.55f;
+		const float Angle = BaseAngle + AngleJitter;
+		const float CosA = FMath::Cos(Angle);
+		const float SinA = FMath::Sin(Angle);
+
+		// Keep center ~78-88% completely clear; sharp triangular needle pointing inward from outer border
+		const float BaseInnerFrac = (bDashSurge ? 0.72f : 0.79f) + HashA * 0.09f;
+		const float InnerFrac = BaseInnerFrac + Cycle * 0.07f;
+		const float OuterFrac = FMath::Max(InnerFrac + 0.14f + HashB * 0.10f, 1.05f);
+
+		const FVector2D TipPos(CX + CosA * RX * InnerFrac, CY + SinA * RY * InnerFrac);
+		const FVector2D BaseCenter(CX + CosA * RX * OuterFrac, CY + SinA * RY * OuterFrac);
+
+		// Perpendicular unit vector in screen space for the razor-thin triangle base
+		FVector2D Dir2D = BaseCenter - TipPos;
+		const float Len = Dir2D.Size();
+		if (Len < 1.f)
+		{
+			continue;
+		}
+		Dir2D /= Len;
+		const FVector2D Perp(-Dir2D.Y, Dir2D.X);
+
+		const float HalfBaseW = SpeedLineBaseHalfWidth * (0.65f + 0.70f * HashB) * (bDashSurge ? 1.25f : 1.0f);
+		const FVector2D BaseLeft = BaseCenter + Perp * HalfBaseW;
+		const FVector2D BaseRight = BaseCenter - Perp * HalfBaseW;
+
+		const float LineAlpha = FMath::Clamp(SpeedLineMaxAlpha * ClampedAlphaScale * Pulse * (0.50f + 0.50f * HashC), 0.f, 0.22f);
+		const FLinearColor TipCol(1.0f, 1.0f, 1.0f, 0.0f);
+		const FLinearColor BaseCol = bDashSurge
+			? FLinearColor(0.72f, 0.94f, 1.0f, LineAlpha)
+			: FLinearColor(0.94f, 0.98f, 1.0f, LineAlpha);
+
+		FCanvasUVTri Tri;
+		Tri.V0_Pos = TipPos;
+		Tri.V1_Pos = BaseLeft;
+		Tri.V2_Pos = BaseRight;
+		Tri.V0_UV = FVector2D::ZeroVector;
+		Tri.V1_UV = FVector2D::ZeroVector;
+		Tri.V2_UV = FVector2D::ZeroVector;
+		Tri.V0_Color = TipCol;
+		Tri.V1_Color = BaseCol;
+		Tri.V2_Color = BaseCol;
+		Triangles.Add(Tri);
+	}
+
+	if (Triangles.Num() > 0)
+	{
+		Canvas->K2_DrawTriangle(nullptr, Triangles);
+	}
+}
+
+void ATPSAOSHUD::DrawBorderedBox(float X, float Y, float Width, float Height,
+                                 const FLinearColor& FillColor, const FLinearColor& BorderColor, float Thickness)
+{
+	DrawRect(FillColor, X, Y, Width, Height);
+	DrawLine(X, Y, X + Width, Y, BorderColor, Thickness);
+	DrawLine(X, Y + Height, X + Width, Y + Height, BorderColor, Thickness);
+	DrawLine(X, Y, X, Y + Height, BorderColor, Thickness);
+	DrawLine(X + Width, Y, X + Width, Y + Height, BorderColor, Thickness);
+}
+
+void ATPSAOSHUD::DrawTabScoreboard()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	ATPSAOSGameState* GS = World->GetGameState<ATPSAOSGameState>();
+	APlayerController* LocalPC = GetOwningPlayerController();
+	APlayerState* LocalPS = (LocalPC != nullptr) ? LocalPC->PlayerState : nullptr;
+	APawn* LocalPawn = GetOwningPawn();
+
+	UFont* MedFont = GEngine ? GEngine->GetMediumFont() : nullptr;
+	UFont* SmallFont = GEngine ? GEngine->GetSmallFont() : MedFont;
+
+	const float W = Canvas->SizeX;
+	const float H = Canvas->SizeY;
+
+	// Build map from PlayerState -> live ATPS_Player pawn so client & server rows have full live stats
+	TMap<const APlayerState*, ATPS_Player*> PawnByPS;
+	TArray<ATPS_Player*> LoosePawns;
+	for (TActorIterator<ATPS_Player> It(World); It; ++It)
+	{
+		ATPS_Player* P = *It;
+		if (P == nullptr)
+		{
+			continue;
+		}
+		if (const APlayerState* PS = P->GetPlayerState())
+		{
+			PawnByPS.Add(PS, P);
+		}
+		else
+		{
+			LoosePawns.Add(P);
+		}
+	}
+
+	struct FScoreboardEntry
+	{
+		FString Name;
+		ETeamType Team = ETeamType::Blue;
+		int32 Level = 1;
+		int32 Kills = 0;
+		int32 Deaths = 0;
+		int32 Assists = 0;
+		float CurrentHP = 200.f;
+		float MaxHP = 200.f;
+		float CurrentShield = 0.f;
+		bool bIsDead = false;
+		float RespawnRem = 0.f;
+		bool bIsLocal = false;
+		bool bIsBot = false;
+		FString WeaponLabel = TEXT("RIFLE");
+		int32 FPStacks = 0;
+		int32 MobStacks = 0;
+		int32 SurvStacks = 0;
+		float OverloadRem = 0.f;
+		float BarrierRem = 0.f;
+	};
+
+	TArray<FScoreboardEntry> BlueEntries;
+	TArray<FScoreboardEntry> RedEntries;
+
+	auto PopulateFromPawn = [](FScoreboardEntry& Entry, ATPS_Player* Pawn)
+	{
+		if (Pawn == nullptr)
+		{
+			return;
+		}
+		if (Entry.Team == ETeamType::None)
+		{
+			Entry.Team = TPSAOSTeamUtils::GetActorTeam(Pawn);
+		}
+		if (const UPlayerStatComp* Stat = Pawn->playerStatComponent)
+		{
+			Entry.Level = Stat->GetLevel();
+			Entry.CurrentHP = Stat->GetCurrentHP();
+			Entry.MaxHP = FMath::Max(1.f, Stat->GetMaxHP());
+			Entry.CurrentShield = Stat->GetCurrentShield();
+			Entry.bIsDead = Stat->IsDead();
+			Entry.FPStacks = Stat->GetFirepowerStacks();
+			Entry.MobStacks = Stat->GetMobilityStacks();
+			Entry.SurvStacks = Stat->GetSurvivalStacks();
+			Entry.OverloadRem = Stat->GetOverloadBuffRemaining();
+			Entry.BarrierRem = Stat->GetBarrierBuffRemaining();
+		}
+		if (const UPlayerCombatComp* Combat = Pawn->playerCombatComponent)
+		{
+			const FWeaponData Wep = Combat->GetActiveWeaponData();
+			FString WName = Wep.WeaponName.ToString().ToUpper();
+			if (WName.Contains(TEXT("ASSAULT")) || WName.Contains(TEXT("RIFLE")) && !WName.Contains(TEXT("SNIPER")))
+			{
+				WName = TEXT("AR RIFLE");
+			}
+			else if (WName.Contains(TEXT("SNIPER")))
+			{
+				WName = TEXT("SNIPER");
+			}
+			else if (WName.Contains(TEXT("PISTOL")) || WName.Contains(TEXT("SUB")) || WName.Contains(TEXT("SMG")))
+			{
+				WName = TEXT("SIDEARM");
+			}
+			else if (Wep.bIsMelee || WName.Contains(TEXT("MELEE")) || WName.Contains(TEXT("BLADE")) || WName.Contains(TEXT("KNIFE")))
+			{
+				WName = TEXT("MELEE");
+			}
+			else if (WName.IsEmpty())
+			{
+				WName = TEXT("FIREARM");
+			}
+			else if (WName.Len() > 9)
+			{
+				WName = WName.Left(9);
+			}
+			Entry.WeaponLabel = WName;
+		}
+	};
+
+	if (GS != nullptr)
+	{
+		for (APlayerState* RawPS : GS->PlayerArray)
+		{
+			if (RawPS == nullptr)
+			{
+				continue;
+			}
+			FScoreboardEntry Entry;
+			Entry.Name = RawPS->GetPlayerName();
+			if (Entry.Name.IsEmpty())
+			{
+				Entry.Name = TEXT("PLAYER");
+			}
+			Entry.bIsLocal = (RawPS == LocalPS);
+			Entry.bIsBot = RawPS->IsABot() || Entry.Name.StartsWith(TEXT("BOT_"));
+
+			if (const ATPSAOSPlayerState* TPSPS = Cast<ATPSAOSPlayerState>(RawPS))
+			{
+				Entry.Team = TPSPS->Team;
+				Entry.Kills = TPSPS->Kills;
+				Entry.Deaths = TPSPS->Deaths;
+				Entry.Assists = TPSPS->Assists;
+				Entry.RespawnRem = TPSPS->RespawnTimeRemaining;
+			}
+
+			ATPS_Player* Pawn = Cast<ATPS_Player>(RawPS->GetPawn());
+			if (Pawn == nullptr)
+			{
+				if (ATPS_Player** Found = PawnByPS.Find(RawPS))
+				{
+					Pawn = *Found;
+				}
+			}
+			if (Pawn != nullptr && Pawn == LocalPawn)
+			{
+				Entry.bIsLocal = true;
+			}
+			PopulateFromPawn(Entry, Pawn);
+
+			if (Entry.Team == ETeamType::Red)
+			{
+				RedEntries.Add(Entry);
+			}
+			else
+			{
+				Entry.Team = ETeamType::Blue;
+				BlueEntries.Add(Entry);
+			}
+		}
+	}
+
+	// Include any live ATPS_Player pawns that don't have a PlayerState replicated yet
+	for (ATPS_Player* Loose : LoosePawns)
+	{
+		FScoreboardEntry Entry;
+		Entry.Team = TPSAOSTeamUtils::GetActorTeam(Loose);
+		Entry.bIsLocal = (Loose == LocalPawn);
+		Entry.Name = Entry.bIsLocal ? TEXT("PLAYER (YOU)") : TEXT("UNIT");
+		PopulateFromPawn(Entry, Loose);
+		if (Entry.Team == ETeamType::Red)
+		{
+			RedEntries.Add(Entry);
+		}
+		else
+		{
+			BlueEntries.Add(Entry);
+		}
+	}
+
+	// Sort each team: Local player first, then by Kills desc, Assists desc, Name asc
+	auto SortTeam = [](const FScoreboardEntry& A, const FScoreboardEntry& B)
+	{
+		if (A.bIsLocal != B.bIsLocal) return A.bIsLocal;
+		if (A.Kills != B.Kills) return A.Kills > B.Kills;
+		if (A.Assists != B.Assists) return A.Assists > B.Assists;
+		return A.Name < B.Name;
+	};
+	BlueEntries.Sort(SortTeam);
+	RedEntries.Sort(SortTeam);
+
+	// Count live structures & neutral objectives for LoL-style header/footer
+	int32 BlueTurretsAlive = 0, BlueTurretsTotal = 0;
+	int32 RedTurretsAlive = 0, RedTurretsTotal = 0;
+	for (TActorIterator<ATurretActor> It(World); It; ++It)
+	{
+		if (ATurretActor* T = *It)
+		{
+			if (T->Team == ETeamType::Blue)
+			{
+				BlueTurretsTotal++;
+				if (!T->IsDestroyed()) BlueTurretsAlive++;
+			}
+			else if (T->Team == ETeamType::Red)
+			{
+				RedTurretsTotal++;
+				if (!T->IsDestroyed()) RedTurretsAlive++;
+			}
+		}
+	}
+
+	int32 OverloadAlive = 0, OverloadTotal = 0;
+	int32 BarrierAlive = 0, BarrierTotal = 0;
+	for (TActorIterator<ANeutralRobot> It(World); It; ++It)
+	{
+		if (ANeutralRobot* R = *It)
+		{
+			if (R->GetRobotType() == ENeutralRobotType::Overload)
+			{
+				OverloadTotal++;
+				if (!R->IsRobotDead()) OverloadAlive++;
+			}
+			else
+			{
+				BarrierTotal++;
+				if (!R->IsRobotDead()) BarrierAlive++;
+			}
+		}
+	}
+
+	FString BossStatusStr = TEXT("TITAN: STANDBY");
+	FLinearColor BossStatusCol(0.92f, 0.72f, 0.28f, 1.f);
+	for (TActorIterator<ACentralBoss> It(World); It; ++It)
+	{
+		if (ACentralBoss* Boss = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(Boss))
+			{
+				BossStatusStr = TEXT("TITAN: DEFEATED");
+				BossStatusCol = FLinearColor(0.60f, 0.64f, 0.70f, 1.f);
+			}
+			else if (Boss->IsAlliedLanePush())
+			{
+				const ETeamType BossTeam = TPSAOSTeamUtils::GetActorTeam(Boss);
+				const float Pct = (Boss->GetMaxHP() > 0.f) ? (Boss->GetCurrentHP() / Boss->GetMaxHP() * 100.f) : 0.f;
+				BossStatusStr = FString::Printf(TEXT("TITAN: %s PUSH (%.0f%%)"),
+					(BossTeam == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED"), Pct);
+				BossStatusCol = (BossTeam == ETeamType::Blue)
+					? FLinearColor(0.24f, 0.76f, 1.0f, 1.f)
+					: FLinearColor(1.0f, 0.30f, 0.24f, 1.f);
+			}
+			else if (Boss->IsBossActive())
+			{
+				const float Pct = (Boss->GetMaxHP() > 0.f) ? (Boss->GetCurrentHP() / Boss->GetMaxHP() * 100.f) : 0.f;
+				BossStatusStr = FString::Printf(TEXT("TITAN: ENGAGED (%.0f%%)"), Pct);
+				BossStatusCol = FLinearColor(1.0f, 0.36f, 0.14f, 1.f);
+			}
+			else
+			{
+				BossStatusStr = TEXT("TITAN: STANDBY");
+				BossStatusCol = FLinearColor(0.95f, 0.74f, 0.25f, 1.f);
+			}
+			break;
+		}
+	}
+
+	// Responsive uniform scaling so the scoreboard fits cleanly from 640x480 PIE windows up to 4K
+	const float BasePanelW = 1040.f;
+	const float S = FMath::Clamp((W - 20.f) / BasePanelW, 0.56f, 1.15f);
+
+	const int32 MaxRows = FMath::Max(2, FMath::Max(BlueEntries.Num(), RedEntries.Num()));
+	const float RowH = 68.f * S;
+	const float HeaderH = 74.f * S;
+	const float ColHeaderH = 26.f * S;
+	const float FooterH = 42.f * S;
+	const float BodyPadY = 10.f * S;
+
+	const float PanelW = BasePanelW * S;
+	const float PanelH = HeaderH + ColHeaderH + BodyPadY * 2.f + (MaxRows * RowH) + FooterH;
+	const float PX = (W - PanelW) * 0.5f;
+	const float PY = FMath::Max(52.f * FMath::Min(1.f, S + 0.15f), (H - PanelH) * 0.5f - 6.f * S);
+
+	const FLinearColor GoldBorder(0.77f, 0.61f, 0.22f, 0.92f);
+	const FLinearColor SubBorder(0.24f, 0.30f, 0.39f, 0.80f);
+	const FLinearColor BlueAccent(0.20f, 0.62f, 0.94f, 1.f);
+	const FLinearColor RedAccent(0.92f, 0.25f, 0.21f, 1.f);
+
+	// 1) Subtle backdrop dim + Main Hextech/Tactical Panel
+	DrawRect(FLinearColor(0.01f, 0.02f, 0.04f, 0.42f), 0.f, 0.f, W, H);
+	DrawBorderedBox(PX, PY, PanelW, PanelH, FLinearColor(0.04f, 0.06f, 0.10f, 0.94f), GoldBorder, FMath::Max(1.5f, 2.0f * S));
+
+	// 2) Top Match Summary Header (Blue Left | Center Emblem & Clock | Red Right)
+	const float HalfW = PanelW * 0.5f;
+	const float CenterW = 248.f * S;
+	const float SideW = (PanelW - CenterW) * 0.5f;
+
+	DrawRect(FLinearColor(0.06f, 0.18f, 0.34f, 0.78f), PX + 2.f, PY + 2.f, SideW - 2.f, HeaderH - 2.f);
+	DrawRect(FLinearColor(0.34f, 0.08f, 0.08f, 0.78f), PX + SideW + CenterW, PY + 2.f, SideW - 2.f, HeaderH - 2.f);
+	DrawRect(FLinearColor(0.06f, 0.08f, 0.13f, 0.96f), PX + SideW, PY + 2.f, CenterW, HeaderH - 2.f);
+	DrawLine(PX, PY + HeaderH, PX + PanelW, PY + HeaderH, GoldBorder, 1.5f);
+
+	const int32 BlueKills = GS ? GS->BlueKills : 0;
+	const int32 RedKills = GS ? GS->RedKills : 0;
+	const float BlueCorePct = GS ? (GS->BlueCoreHPRatio * 100.f) : 100.f;
+	const float RedCorePct = GS ? (GS->RedCoreHPRatio * 100.f) : 100.f;
+
+	auto DrawCenteredText = [&](const FString& Txt, const FLinearColor& Col, float CenterX, float Y, UFont* Fnt, float Scale)
+	{
+		float TW = 0.f, TH = 0.f;
+		GetTextSize(Txt, TW, TH, Fnt, Scale);
+		DrawText(Txt, Col, CenterX - TW * 0.5f, Y, Fnt, Scale);
+	};
+	auto DrawRightText = [&](const FString& Txt, const FLinearColor& Col, float RightX, float Y, UFont* Fnt, float Scale)
+	{
+		float TW = 0.f, TH = 0.f;
+		GetTextSize(Txt, TW, TH, Fnt, Scale);
+		DrawText(Txt, Col, RightX - TW, Y, Fnt, Scale);
+	};
+
+	// Blue header text
+	DrawText(TEXT("BLUE TEAM"), BlueAccent, PX + 16.f * S, PY + 11.f * S, MedFont, 1.25f * S);
+	DrawText(FString::Printf(TEXT("CORE %.0f%%  |  TURRETS %d/%d"), BlueCorePct, BlueTurretsAlive, FMath::Max(BlueTurretsTotal, 2)),
+	         FLinearColor(0.76f, 0.88f, 0.98f, 0.92f), PX + 16.f * S, PY + 42.f * S, SmallFont, 0.98f * S);
+	DrawRightText(FString::Printf(TEXT("%d"), BlueKills), FLinearColor::White, PX + SideW - 18.f * S, PY + 14.f * S, MedFont, 2.15f * S);
+
+	// Center title, clock & boss badge (centered cleanly)
+	const float Elapsed = GS ? GS->MatchElapsedTime : 0.f;
+	const float RemTime = GS ? GS->GetRemainingMatchTime() : 720.f;
+	const int32 ElMin = FMath::FloorToInt(Elapsed / 60.f);
+	const int32 ElSec = FMath::FloorToInt(FMath::Fmod(Elapsed, 60.f));
+	const int32 RemMin = FMath::FloorToInt(RemTime / 60.f);
+	const int32 RemSec = FMath::FloorToInt(FMath::Fmod(RemTime, 60.f));
+
+	const float CX = PX + HalfW;
+	DrawCenteredText(TEXT("SECTOR-09"), FLinearColor(0.92f, 0.77f, 0.36f, 1.f), CX, PY + 8.f * S, MedFont, 1.15f * S);
+	DrawCenteredText(FString::Printf(TEXT("%02d:%02d  (LEFT %02d:%02d)"), ElMin, ElSec, RemMin, RemSec),
+	                 FLinearColor(0.86f, 0.90f, 0.95f, 0.95f), CX, PY + 32.f * S, SmallFont, 0.98f * S);
+	DrawCenteredText(BossStatusStr, BossStatusCol, CX, PY + 50.f * S, SmallFont, 0.94f * S);
+
+	// Red header text
+	DrawText(FString::Printf(TEXT("%d"), RedKills), FLinearColor::White, PX + SideW + CenterW + 18.f * S, PY + 14.f * S, MedFont, 2.15f * S);
+	DrawRightText(TEXT("RED TEAM"), RedAccent, PX + PanelW - 16.f * S, PY + 11.f * S, MedFont, 1.25f * S);
+	DrawRightText(FString::Printf(TEXT("TURRETS %d/%d  |  CORE %.0f%%"), RedTurretsAlive, FMath::Max(RedTurretsTotal, 2), RedCorePct),
+	              FLinearColor(0.98f, 0.78f, 0.78f, 0.92f), PX + PanelW - 16.f * S, PY + 42.f * S, SmallFont, 0.98f * S);
+
+	// 3) Column Headers (clean non-overlapping offsets inside 520*S half width)
+	const float ColY = PY + HeaderH;
+	DrawRect(FLinearColor(0.07f, 0.09f, 0.14f, 0.95f), PX + 2.f, ColY + 1.f, PanelW - 4.f, ColHeaderH);
+	DrawLine(PX, ColY + ColHeaderH, PX + PanelW, ColY + ColHeaderH, SubBorder, 1.f);
+	DrawLine(PX + HalfW, ColY, PX + HalfW, PY + PanelH - FooterH, GoldBorder, 1.5f);
+
+	const float OffLv = 14.f * S;
+	const float OffName = 56.f * S;
+	const float OffKda = 216.f * S;
+	const float OffLoad = 304.f * S;
+	const float OffBuff = 428.f * S;
+
+	const FLinearColor ColTxt(0.62f, 0.68f, 0.78f, 0.95f);
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const float SX = PX + Side * HalfW;
+		DrawText(TEXT("LV"), ColTxt, SX + OffLv, ColY + 6.f * S, SmallFont, 0.90f * S);
+		DrawText(TEXT("PLAYER"), ColTxt, SX + OffName, ColY + 6.f * S, SmallFont, 0.90f * S);
+		DrawText(TEXT("K / D / A"), ColTxt, SX + OffKda, ColY + 6.f * S, SmallFont, 0.90f * S);
+		DrawText(TEXT("LOADOUT"), ColTxt, SX + OffLoad, ColY + 6.f * S, SmallFont, 0.90f * S);
+		DrawText(TEXT("BUFFS"), ColTxt, SX + OffBuff, ColY + 6.f * S, SmallFont, 0.90f * S);
+	}
+
+	// 4) Player Rows Helper
+	auto DrawTeamColumn = [&](const TArray<FScoreboardEntry>& Entries, float ColStartX, const FLinearColor& TeamCol)
+	{
+		const float StartY = ColY + ColHeaderH + BodyPadY;
+		for (int32 i = 0; i < MaxRows; ++i)
+		{
+			const float RY = StartY + i * RowH;
+			const float RowW = HalfW - 14.f * S;
+			const float RX = ColStartX + 7.f * S;
+
+			if (i >= Entries.Num())
+			{
+				DrawBorderedBox(RX, RY + 3.f * S, RowW, RowH - 6.f * S,
+				                FLinearColor(0.05f, 0.07f, 0.11f, 0.48f),
+				                FLinearColor(0.18f, 0.22f, 0.29f, 0.45f), 1.f);
+				DrawCenteredText(TEXT("-- OPEN SLOT --"), FLinearColor(0.40f, 0.45f, 0.52f, 0.70f),
+				                 RX + RowW * 0.5f, RY + 24.f * S, SmallFont, 0.90f * S);
+				continue;
+			}
+
+			const FScoreboardEntry& E = Entries[i];
+			FLinearColor RowBg = (i % 2 == 0)
+				? FLinearColor(0.07f, 0.10f, 0.15f, 0.88f)
+				: FLinearColor(0.05f, 0.08f, 0.13f, 0.88f);
+			FLinearColor RowBorder = SubBorder;
+
+			if (E.bIsDead)
+			{
+				RowBg = FLinearColor(0.12f, 0.06f, 0.07f, 0.88f);
+				RowBorder = FLinearColor(0.55f, 0.18f, 0.18f, 0.85f);
+			}
+			else if (E.bIsLocal)
+			{
+				RowBg = FLinearColor(0.11f, 0.16f, 0.24f, 0.95f);
+				RowBorder = GoldBorder;
+			}
+
+			DrawBorderedBox(RX, RY + 3.f * S, RowW, RowH - 6.f * S, RowBg, RowBorder, E.bIsLocal ? 1.8f : 1.0f);
+			DrawRect(E.bIsDead ? FLinearColor(0.45f, 0.16f, 0.16f, 0.9f) : TeamCol, RX + 1.f, RY + 4.f * S, 4.f * S, RowH - 8.f * S);
+
+			// Level Badge
+			const float LvX = ColStartX + OffLv;
+			const float LvY = RY + 16.f * S;
+			const float LvBox = 32.f * S;
+			DrawBorderedBox(LvX, LvY, LvBox, LvBox, FLinearColor(0.09f, 0.11f, 0.16f, 1.f), GoldBorder, 1.2f);
+			DrawCenteredText(FString::Printf(TEXT("%d"), E.Level), FLinearColor(0.97f, 0.85f, 0.46f, 1.f),
+			                 LvX + LvBox * 0.5f, LvY + 6.f * S, MedFont, 1.05f * S);
+
+			// Player Name (cleanly truncated to never collide with K/D/A) + Live HP / Respawn Bar
+			FString DisplayName = E.Name;
+			const int32 MaxNameChars = E.bIsLocal ? 10 : 12;
+			if (DisplayName.Len() > MaxNameChars)
+			{
+				DisplayName = DisplayName.Left(MaxNameChars);
+			}
+			if (E.bIsLocal)
+			{
+				DisplayName += TEXT(" [YOU]");
+			}
+			else if (E.bIsBot && !DisplayName.StartsWith(TEXT("BOT")))
+			{
+				DisplayName += TEXT(" [BOT]");
+			}
+
+			const float NameX = ColStartX + OffName;
+			const FLinearColor NameCol = E.bIsDead
+				? FLinearColor(0.65f, 0.55f, 0.55f, 1.f)
+				: (E.bIsLocal ? FLinearColor(1.0f, 0.92f, 0.55f, 1.f) : FLinearColor::White);
+			DrawText(DisplayName, NameCol, NameX, RY + 11.f * S, MedFont, 0.92f * S);
+
+			const float BarW = 136.f * S;
+			const float BarY = RY + 35.f * S;
+			if (E.bIsDead)
+			{
+				DrawRect(FLinearColor(0.28f, 0.06f, 0.06f, 0.95f), NameX, BarY, BarW, 14.f * S);
+				DrawText(FString::Printf(TEXT("RESPAWN %.0fs"), FMath::Max(0.f, E.RespawnRem)),
+				         FLinearColor(1.0f, 0.42f, 0.36f, 1.f), NameX + 6.f * S, BarY + 1.f * S, SmallFont, 0.86f * S);
+			}
+			else
+			{
+				const float HPRatio = FMath::Clamp(E.CurrentHP / FMath::Max(1.f, E.MaxHP), 0.f, 1.f);
+				DrawRect(FLinearColor(0.14f, 0.16f, 0.20f, 0.95f), NameX, BarY, BarW, 10.f * S);
+				const FLinearColor HPCol = (E.Team == ETeamType::Blue)
+					? FLinearColor(0.18f, 0.82f, 0.42f, 0.95f)
+					: FLinearColor(0.92f, 0.28f, 0.24f, 0.95f);
+				DrawRect(HPCol, NameX, BarY, BarW * HPRatio, 10.f * S);
+				if (E.CurrentShield > 0.5f)
+				{
+					const float ShieldW = FMath::Clamp(BarW * (E.CurrentShield / FMath::Max(1.f, E.MaxHP)), 0.f, BarW);
+					DrawRect(FLinearColor(0.24f, 0.82f, 1.0f, 0.95f), NameX, BarY, ShieldW, 4.f * S);
+				}
+				DrawText(FString::Printf(TEXT("%.0f / %.0f"), E.CurrentHP, E.MaxHP),
+				         FLinearColor(0.76f, 0.82f, 0.88f, 0.90f), NameX + 1.f, BarY + 11.f * S, SmallFont, 0.78f * S);
+			}
+
+			// K / D / A Column
+			const float KdaX = ColStartX + OffKda;
+			DrawText(FString::Printf(TEXT("%d / %d / %d"), E.Kills, E.Deaths, E.Assists),
+			         FLinearColor::White, KdaX, RY + 13.f * S, MedFont, 1.02f * S);
+			const FString RatioStr = (E.Deaths == 0)
+				? ((E.Kills + E.Assists > 0) ? TEXT("PERFECT") : TEXT("0.0 KDA"))
+				: FString::Printf(TEXT("%.1f KDA"), static_cast<float>(E.Kills + E.Assists) / static_cast<float>(E.Deaths));
+			DrawText(RatioStr, FLinearColor(0.65f, 0.74f, 0.85f, 0.90f), KdaX, RY + 37.f * S, SmallFont, 0.84f * S);
+
+			// Loadout & Trait Chips Column (LoL Items/Runes style)
+			const float LoadX = ColStartX + OffLoad;
+			DrawBorderedBox(LoadX, RY + 11.f * S, 108.f * S, 20.f * S,
+			                FLinearColor(0.11f, 0.14f, 0.20f, 0.95f), SubBorder, 1.f);
+			DrawCenteredText(E.WeaponLabel, FLinearColor(0.90f, 0.94f, 1.0f, 0.96f), LoadX + 54.f * S, RY + 14.f * S, SmallFont, 0.84f * S);
+
+			auto DrawTraitChip = [&](float TX, const TCHAR* Code, int32 Stacks, const FLinearColor& ActiveCol)
+			{
+				const bool bActive = (Stacks > 0);
+				DrawBorderedBox(TX, RY + 35.f * S, 33.f * S, 18.f * S,
+				                bActive ? FLinearColor(ActiveCol.R * 0.25f, ActiveCol.G * 0.25f, ActiveCol.B * 0.25f, 0.95f)
+				                        : FLinearColor(0.08f, 0.10f, 0.14f, 0.80f),
+				                bActive ? ActiveCol : FLinearColor(0.22f, 0.26f, 0.34f, 0.65f), 1.f);
+				const FString Txt = bActive ? FString::Printf(TEXT("%s%d"), Code, Stacks) : FString(Code);
+				DrawCenteredText(Txt, bActive ? ActiveCol : FLinearColor(0.42f, 0.46f, 0.54f, 0.75f),
+				                 TX + 16.5f * S, RY + 37.f * S, SmallFont, 0.78f * S);
+			};
+			DrawTraitChip(LoadX, TEXT("FP"), E.FPStacks, FLinearColor(1.0f, 0.45f, 0.22f, 1.f));
+			DrawTraitChip(LoadX + 37.f * S, TEXT("MB"), E.MobStacks, FLinearColor(0.25f, 0.88f, 0.96f, 1.f));
+			DrawTraitChip(LoadX + 74.f * S, TEXT("HP"), E.SurvStacks, FLinearColor(0.32f, 0.92f, 0.45f, 1.f));
+
+			// Active Neutral Buff Chips (LoL Red/Blue Buff equivalent)
+			const float BuffX = ColStartX + OffBuff;
+			const float BuffW = 74.f * S;
+			float CurBuffY = RY + 12.f * S;
+			bool bDrewBuff = false;
+			if (E.OverloadRem > 0.1f)
+			{
+				DrawBorderedBox(BuffX, CurBuffY, BuffW, 19.f * S,
+				                FLinearColor(0.36f, 0.08f, 0.06f, 0.95f),
+				                FLinearColor(1.0f, 0.32f, 0.18f, 0.95f), 1.f);
+				DrawCenteredText(FString::Printf(TEXT("OVR %.0fs"), E.OverloadRem),
+				                 FLinearColor(1.0f, 0.55f, 0.38f, 1.f), BuffX + BuffW * 0.5f, CurBuffY + 3.f * S, SmallFont, 0.80f * S);
+				CurBuffY += 22.f * S;
+				bDrewBuff = true;
+			}
+			if (E.BarrierRem > 0.1f)
+			{
+				DrawBorderedBox(BuffX, CurBuffY, BuffW, 19.f * S,
+				                FLinearColor(0.06f, 0.20f, 0.36f, 0.95f),
+				                FLinearColor(0.24f, 0.78f, 1.0f, 0.95f), 1.f);
+				DrawCenteredText(FString::Printf(TEXT("BAR %.0fs"), E.BarrierRem),
+				                 FLinearColor(0.48f, 0.88f, 1.0f, 1.f), BuffX + BuffW * 0.5f, CurBuffY + 3.f * S, SmallFont, 0.80f * S);
+				bDrewBuff = true;
+			}
+			if (!bDrewBuff)
+			{
+				DrawCenteredText(E.bIsDead ? TEXT("DEAD") : TEXT("READY"),
+				                 E.bIsDead ? FLinearColor(0.95f, 0.34f, 0.30f, 0.95f) : FLinearColor(0.48f, 0.56f, 0.66f, 0.85f),
+				                 BuffX + BuffW * 0.5f, RY + 24.f * S, SmallFont, 0.86f * S);
+			}
+		}
+	};
+
+	DrawTeamColumn(BlueEntries, PX, BlueAccent);
+	DrawTeamColumn(RedEntries, PX + HalfW, RedAccent);
+
+	// 5) Footer Objective Strip (LoL Neutral Camp & Boss Status)
+	const float FootY = PY + PanelH - FooterH;
+	DrawRect(FLinearColor(0.05f, 0.07f, 0.12f, 0.96f), PX + 2.f, FootY, PanelW - 4.f, FooterH - 2.f);
+	DrawLine(PX, FootY, PX + PanelW, FootY, GoldBorder, 1.2f);
+
+	DrawText(FString::Printf(TEXT("OVERLOAD: %d/%d UP"), OverloadAlive, FMath::Max(OverloadTotal, 2)),
+	         FLinearColor(1.0f, 0.45f, 0.28f, 0.95f), PX + 18.f * S, FootY + 13.f * S, SmallFont, 0.94f * S);
+	DrawText(FString::Printf(TEXT("BARRIER: %d/%d UP"), BarrierAlive, FMath::Max(BarrierTotal, 2)),
+	         FLinearColor(0.35f, 0.84f, 1.0f, 0.95f), PX + 220.f * S, FootY + 13.f * S, SmallFont, 0.94f * S);
+
+	if (GS != nullptr && (GS->BlueWaveBuffRemaining > 0.f || GS->RedWaveBuffRemaining > 0.f))
+	{
+		const FString WaveStr = (GS->BlueWaveBuffRemaining > 0.f)
+			? FString::Printf(TEXT("WAVE BUFF: BLUE (%.0fs)"), GS->BlueWaveBuffRemaining)
+			: FString::Printf(TEXT("WAVE BUFF: RED (%.0fs)"), GS->RedWaveBuffRemaining);
+		DrawText(WaveStr, FLinearColor(1.0f, 0.88f, 0.32f, 1.f), PX + 430.f * S, FootY + 13.f * S, SmallFont, 0.94f * S);
+	}
+	else
+	{
+		DrawText(BossStatusStr, BossStatusCol, PX + 430.f * S, FootY + 13.f * S, SmallFont, 0.94f * S);
+	}
+
+	DrawRightText(TEXT("HOLD [TAB] TO VIEW"), FLinearColor(0.62f, 0.68f, 0.78f, 0.85f),
+	              PX + PanelW - 18.f * S, FootY + 13.f * S, SmallFont, 0.90f * S);
 }
 
 void ATPSAOSHUD::DrawOverheadHealthBar(const FVector& WorldPos, float Ratio, float BarWidth, float BarHeight,
@@ -543,15 +1549,29 @@ void ATPSAOSHUD::DrawWorldHealthBars()
 		const FBox BossBounds = Boss->GetComponentsBoundingBox(false);
 		const float BossTopZ = BossBounds.IsValid ? (BossBounds.Max.Z + 60.f) : (Boss->GetActorLocation().Z + 520.f);
 		const FVector BarPos(Boss->GetActorLocation().X, Boss->GetActorLocation().Y, BossTopZ);
-		const FString BossLabel = Boss->IsBossActive()
-			? FString::Printf(TEXT("SIEGE-01 : TITAN  %.0f/%.0f"), Boss->GetCurrentHP(), MaxHP)
-			: TEXT("SIEGE-01 : TITAN [STANDBY]");
+
+		FLinearColor BarCol = BossColor;
+		FString BossLabel;
+		if (Boss->IsAlliedLanePush())
+		{
+			const ETeamType BossTeam = TPSAOSTeamUtils::GetActorTeam(Boss);
+			const bool bFriendly = (BossTeam == LocalTeam);
+			BarCol = bFriendly ? FriendlyColor : EnemyColor;
+			const FString TeamTag = (BossTeam == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED");
+			BossLabel = FString::Printf(TEXT("[%s TITAN]  %.0f/%.0f"), *TeamTag, Boss->GetCurrentHP(), MaxHP);
+		}
+		else
+		{
+			BossLabel = Boss->IsBossActive()
+				? FString::Printf(TEXT("SIEGE-01 : TITAN  %.0f/%.0f"), Boss->GetCurrentHP(), MaxHP)
+				: TEXT("SIEGE-01 : TITAN [STANDBY]");
+		}
 		DrawOverheadHealthBar(
 			BarPos,
 			Boss->GetCurrentHP() / MaxHP,
 			172.f,
 			7.f,
-			BossColor,
+			BarCol,
 			BossLabel,
 			6,
 			10000.f
@@ -626,4 +1646,723 @@ void ATPSAOSHUD::DrawWorldHealthBars()
 			7500.f
 		);
 	}
+}
+
+void ATPSAOSHUD::DrawBossHealthBar()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	ACentralBoss* ActiveBoss = nullptr;
+	for (TActorIterator<ACentralBoss> It(World); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss != nullptr && TPSAOSTeamUtils::IsActorAlive(Boss))
+		{
+			const float BossRatio = (Boss->GetMaxHP() > 0.f) ? (Boss->GetCurrentHP() / Boss->GetMaxHP()) : 1.f;
+			if (Boss->IsBossActive() || Boss->IsAlliedLanePush() || BossRatio < 0.999f)
+			{
+				ActiveBoss = Boss;
+				break;
+			}
+		}
+	}
+	if (ActiveBoss == nullptr)
+	{
+		return;
+	}
+
+	const float W = Canvas->SizeX;
+	const float BarW = 420.f;
+	const float BarH = 14.f;
+	const float X = W * 0.5f - BarW * 0.5f;
+	const float Y = 58.f;
+	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+
+	FLinearColor FillCol(1.0f, 0.52f, 0.08f, 0.96f);
+	FString Title = TEXT("CENTRAL TITAN  //  NEUTRAL");
+	if (ActiveBoss->IsAlliedLanePush())
+	{
+		const ETeamType BTeam = TPSAOSTeamUtils::GetActorTeam(ActiveBoss);
+		if (BTeam == ETeamType::Blue)
+		{
+			FillCol = FLinearColor(0.18f, 0.76f, 1.0f, 0.96f);
+			Title = TEXT("BLUE TITAN  //  MARCHING");
+		}
+		else if (BTeam == ETeamType::Red)
+		{
+			FillCol = FLinearColor(1.0f, 0.24f, 0.18f, 0.96f);
+			Title = TEXT("RED TITAN  //  MARCHING");
+		}
+	}
+
+	DrawBorderedBox(X - 8.f, Y - 2.f, BarW + 16.f, 34.f, FLinearColor(0.03f, 0.05f, 0.09f, 0.80f), FillCol * FLinearColor(1.f, 1.f, 1.f, 0.85f), 1.4f);
+	const FString Header = FString::Printf(TEXT("%s   [%.0f / %.0f]"), *Title, ActiveBoss->GetCurrentHP(), ActiveBoss->GetMaxHP());
+	DrawText(Header, FLinearColor::White, X, Y + 1.f, Font, 0.88f);
+
+	const float ActiveRatio = (ActiveBoss->GetMaxHP() > 0.f) ? FMath::Clamp(ActiveBoss->GetCurrentHP() / ActiveBoss->GetMaxHP(), 0.f, 1.f) : 0.f;
+	const float BarY = Y + 16.f;
+	DrawRect(FLinearColor(0.10f, 0.12f, 0.16f, 0.95f), X, BarY, BarW, BarH);
+	DrawRect(FillCol, X, BarY, BarW * ActiveRatio, BarH);
+	for (int32 Seg = 1; Seg < 8; ++Seg)
+	{
+		const float SX = X + BarW * (static_cast<float>(Seg) / 8.f);
+		DrawLine(SX, BarY, SX, BarY + BarH, FLinearColor(0.02f, 0.03f, 0.05f, 0.85f), 1.2f);
+	}
+}
+
+void ATPSAOSHUD::DrawDamageFeedback()
+{
+	UWorld* World = GetWorld();
+	ATPS_Player* Player = Cast<ATPS_Player>(GetOwningPawn());
+	if (Canvas == nullptr || World == nullptr || Player == nullptr || !TPSAOSTeamUtils::IsActorAlive(Player))
+	{
+		return;
+	}
+
+	const float W = Canvas->SizeX;
+	const float H = Canvas->SizeY;
+	const float CX = W * 0.5f;
+	const float CY = H * 0.5f;
+	const float Now = World->GetTimeSeconds();
+
+	// 1) Low-HP pulsing crimson border
+	if (Player->playerStatComponent != nullptr)
+	{
+		const float HPRatio = Player->playerStatComponent->GetHealthRatio();
+		if (HPRatio > 0.f && HPRatio < 0.28f)
+		{
+			const float LowFactor = FMath::Clamp((0.28f - HPRatio) / 0.28f, 0.f, 1.f);
+			const float Pulse = 0.55f + 0.45f * FMath::Sin(Now * 7.5f);
+			const float Alpha = 0.36f * LowFactor * Pulse;
+			const FLinearColor DangerCol(0.95f, 0.08f, 0.06f, Alpha);
+			const float Edge = 18.f;
+			DrawRect(DangerCol, 0.f, 0.f, W, Edge);
+			DrawRect(DangerCol, 0.f, H - Edge, W, Edge);
+			DrawRect(DangerCol, 0.f, Edge, Edge, H - Edge * 2.f);
+			DrawRect(DangerCol, W - Edge, Edge, Edge, H - Edge * 2.f);
+		}
+	}
+
+	// 2) Directional Damage Indicator chevron around reticle
+	const float TimeSinceHit = Now - Player->GetLastDamageTime();
+	if (TimeSinceHit >= 0.f && TimeSinceHit < 0.95f)
+	{
+		const float Fade = 1.f - (TimeSinceHit / 0.95f);
+		const float Alpha = FMath::Clamp(Fade * Fade * (0.65f + 0.35f * Player->GetLastDamageStrength()), 0.f, 0.95f);
+
+		const FVector ToAttacker = (Player->GetLastDamageOrigin() - Player->GetActorLocation()).GetSafeNormal2D();
+		if (!ToAttacker.IsNearlyZero())
+		{
+			const FRotator ViewRot = Player->GetControlRotation();
+			const FVector CamFwd = FRotationMatrix(FRotator(0.f, ViewRot.Yaw, 0.f)).GetUnitAxis(EAxis::X);
+			const FVector CamRight = FRotationMatrix(FRotator(0.f, ViewRot.Yaw, 0.f)).GetUnitAxis(EAxis::Y);
+			const float FwdDot = FVector::DotProduct(ToAttacker, CamFwd);
+			const float RightDot = FVector::DotProduct(ToAttacker, CamRight);
+			const float Angle = FMath::Atan2(RightDot, FwdDot); // 0 = top (ahead), +PI/2 = right
+
+			const float Radius = 96.f;
+			const float DirX = FMath::Sin(Angle);
+			const float DirY = -FMath::Cos(Angle);
+			const float PerpX = -DirY;
+			const float PerpY = DirX;
+
+			const FVector2D Tip(CX + DirX * (Radius + 16.f), CY + DirY * (Radius + 16.f));
+			const FVector2D LeftPt(CX + DirX * Radius + PerpX * 16.f, CY + DirY * Radius + PerpY * 16.f);
+			const FVector2D RightPt(CX + DirX * Radius - PerpX * 16.f, CY + DirY * Radius - PerpY * 16.f);
+			const FLinearColor ArcCol(1.0f, 0.14f, 0.10f, Alpha);
+			DrawLine(LeftPt.X, LeftPt.Y, Tip.X, Tip.Y, ArcCol, 4.0f);
+			DrawLine(RightPt.X, RightPt.Y, Tip.X, Tip.Y, ArcCol, 4.0f);
+		}
+	}
+}
+
+void ATPSAOSHUD::DrawTacticalMinimap()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	// Lazy-load the static baked orthographic tactical minimap texture once (zero per-frame SceneCapture cost)
+	if (MinimapTexture == nullptr)
+	{
+		MinimapTexture = LoadObject<UTexture2D>(nullptr, TEXT("/Game/UI/Minimap/T_BattleGround_Minimap.T_BattleGround_Minimap"));
+	}
+
+	const float W = Canvas->SizeX;
+	const float MapSize = 224.f;
+	const float MX = W - MapSize - 18.f;
+	const float MY = 44.f;
+
+	// Exact orthographic capture bounds: Center=(0,0), Rot=(Pitch=-90, Yaw=0), OrthoWidth=18600cm
+	// Under Rot(Pitch=-90, Yaw=0): Screen Right (+U) = World +Y, Screen Up (-V) = World +X
+	constexpr float OrthoWidth = 18600.f;
+	auto WorldToMap = [&](const FVector& Loc) -> FVector2D
+	{
+		const float U = FMath::Clamp(0.5f + (Loc.Y / OrthoWidth), 0.02f, 0.98f);
+		const float V = FMath::Clamp(0.5f - (Loc.X / OrthoWidth), 0.02f, 0.98f);
+		return FVector2D(MX + U * MapSize, MY + V * MapSize);
+	};
+
+	auto DrawDiamondIcon = [&](const FVector2D& Center, float HalfSize, const FLinearColor& Fill, const FLinearColor& Outline)
+	{
+		DrawRect(Outline, Center.X - HalfSize - 1.f, Center.Y - HalfSize - 1.f, (HalfSize + 1.f) * 2.f, (HalfSize + 1.f) * 2.f);
+		DrawRect(Fill, Center.X - HalfSize, Center.Y - HalfSize, HalfSize * 2.f, HalfSize * 2.f);
+		DrawLine(Center.X, Center.Y - HalfSize - 2.f, Center.X + HalfSize + 2.f, Center.Y, Outline, 1.5f);
+		DrawLine(Center.X + HalfSize + 2.f, Center.Y, Center.X, Center.Y + HalfSize + 2.f, Outline, 1.5f);
+		DrawLine(Center.X, Center.Y + HalfSize + 2.f, Center.X - HalfSize - 2.f, Center.Y, Outline, 1.5f);
+		DrawLine(Center.X - HalfSize - 2.f, Center.Y, Center.X, Center.Y - HalfSize - 2.f, Outline, 1.5f);
+	};
+
+	// Outer tactical frame + static baked minimap background texture
+	DrawBorderedBox(MX - 2.f, MY - 2.f, MapSize + 4.f, MapSize + 4.f, FLinearColor(0.02f, 0.04f, 0.08f, 0.90f), FLinearColor(0.28f, 0.62f, 0.92f, 0.90f), 1.8f);
+	if (MinimapTexture != nullptr)
+	{
+		DrawTexture(MinimapTexture, MX, MY, MapSize, MapSize, 0.f, 0.f, 1.f, 1.f, FLinearColor(1.f, 1.f, 1.f, 0.94f), BLEND_Translucent);
+	}
+	else
+	{
+		DrawRect(FLinearColor(0.03f, 0.05f, 0.09f, 0.85f), MX, MY, MapSize, MapSize);
+	}
+
+	const APawn* LocalPawn = GetOwningPawn();
+	const ETeamType LocalTeam = LocalPawn ? TPSAOSTeamUtils::GetActorTeam(LocalPawn) : ETeamType::Blue;
+	const float Now = World->GetTimeSeconds();
+
+	const FLinearColor BlueTeamCol(0.18f, 0.74f, 1.0f, 1.f);
+	const FLinearColor RedTeamCol(1.0f, 0.26f, 0.20f, 1.f);
+	const FLinearColor DarkOutline(0.02f, 0.03f, 0.05f, 0.95f);
+
+	// 1) Minions (realtime layer, compact dots; Siege minions slightly larger)
+	for (TActorIterator<ARobotMinion> It(World); It; ++It)
+	{
+		if (ARobotMinion* Minion = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(Minion)) continue;
+			const FVector2D P = WorldToMap(Minion->GetActorLocation());
+			const bool bSiege = (Minion->MinionType == EMinionType::Siege);
+			const float R = bSiege ? 2.6f : 1.7f;
+			const FLinearColor C = (TPSAOSTeamUtils::GetActorTeam(Minion) == ETeamType::Blue)
+				? FLinearColor(0.30f, 0.82f, 1.0f, 0.92f)
+				: FLinearColor(1.0f, 0.36f, 0.28f, 0.92f);
+			DrawRect(DarkOutline, P.X - R - 0.8f, P.Y - R - 0.8f, (R + 0.8f) * 2.f, (R + 0.8f) * 2.f);
+			DrawRect(C, P.X - R, P.Y - R, R * 2.f, R * 2.f);
+		}
+	}
+
+	// 2) Neutral Robots (Overload = amber-orange, Barrier = teal-cyan)
+	for (TActorIterator<ANeutralRobot> It(World); It; ++It)
+	{
+		if (ANeutralRobot* NR = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(NR)) continue;
+			const FVector2D P = WorldToMap(NR->GetActorLocation());
+			const FLinearColor C = (NR->RobotType == ENeutralRobotType::Overload)
+				? FLinearColor(1.0f, 0.65f, 0.14f, 1.f)
+				: FLinearColor(0.24f, 0.94f, 0.88f, 1.f);
+			DrawDiamondIcon(P, 3.0f, C, DarkOutline);
+		}
+	}
+
+	// 3) Turrets (armored square + bright inner core)
+	for (TActorIterator<ATurretActor> It(World); It; ++It)
+	{
+		if (ATurretActor* T = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(T)) continue;
+			const FVector2D P = WorldToMap(T->GetActorLocation());
+			const FLinearColor C = (TPSAOSTeamUtils::GetActorTeam(T) == ETeamType::Blue) ? BlueTeamCol : RedTeamCol;
+			DrawRect(DarkOutline, P.X - 5.f, P.Y - 5.f, 10.f, 10.f);
+			DrawRect(C, P.X - 3.8f, P.Y - 3.8f, 7.6f, 7.6f);
+			DrawRect(FLinearColor::White, P.X - 1.3f, P.Y - 1.3f, 2.6f, 2.6f);
+		}
+	}
+
+	// 4) Production Cores (fortress square + immunity shield frame if immune)
+	for (TActorIterator<AProductionCore> It(World); It; ++It)
+	{
+		if (AProductionCore* Core = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(Core)) continue;
+			const FVector2D P = WorldToMap(Core->GetActorLocation());
+			const FLinearColor C = (TPSAOSTeamUtils::GetActorTeam(Core) == ETeamType::Blue) ? BlueTeamCol : RedTeamCol;
+			if (Core->IsImmune())
+			{
+				DrawBorderedBox(P.X - 8.f, P.Y - 8.f, 16.f, 16.f, FLinearColor(0.f, 0.f, 0.f, 0.f), FLinearColor(0.75f, 0.95f, 1.0f, 0.85f), 1.4f);
+			}
+			DrawRect(DarkOutline, P.X - 6.5f, P.Y - 6.5f, 13.f, 13.f);
+			DrawRect(C, P.X - 5.2f, P.Y - 5.2f, 10.4f, 10.4f);
+			DrawRect(FLinearColor::White, P.X - 2.2f, P.Y - 2.2f, 4.4f, 4.4f);
+		}
+	}
+
+	// 5) Central Boss (pulsing gold / allied-team icon)
+	for (TActorIterator<ACentralBoss> It(World); It; ++It)
+	{
+		if (ACentralBoss* Boss = *It)
+		{
+			if (!TPSAOSTeamUtils::IsActorAlive(Boss)) continue;
+			const FVector2D P = WorldToMap(Boss->GetActorLocation());
+			FLinearColor C(1.0f, 0.78f, 0.12f, 1.f);
+			if (Boss->IsAlliedLanePush())
+			{
+				C = (TPSAOSTeamUtils::GetActorTeam(Boss) == ETeamType::Blue) ? BlueTeamCol : RedTeamCol;
+			}
+			const float Pulse = 1.0f + 0.22f * FMath::Sin(Now * 5.0f);
+			DrawBorderedBox(P.X - 7.f * Pulse, P.Y - 7.f * Pulse, 14.f * Pulse, 14.f * Pulse, FLinearColor(0.f, 0.f, 0.f, 0.f), C * FLinearColor(1.f, 1.f, 1.f, 0.75f), 1.4f);
+			DrawDiamondIcon(P, 4.8f, C, DarkOutline);
+			DrawRect(FLinearColor::White, P.X - 1.6f, P.Y - 1.6f, 3.2f, 3.2f);
+		}
+	}
+
+	// 6) Players & AI Bots (allies + enemies first, local player on top with FOV cone & facing chevron)
+	for (TActorIterator<ATPS_Player> It(World); It; ++It)
+	{
+		if (ATPS_Player* Pl = *It)
+		{
+			if (Pl == LocalPawn || !TPSAOSTeamUtils::IsActorAlive(Pl)) continue;
+			const FVector2D P = WorldToMap(Pl->GetActorLocation());
+			const bool bAlly = (TPSAOSTeamUtils::GetActorTeam(Pl) == LocalTeam);
+			const FLinearColor C = bAlly ? FLinearColor(0.25f, 0.82f, 1.0f, 1.f) : FLinearColor(1.0f, 0.22f, 0.20f, 1.f);
+			DrawRect(DarkOutline, P.X - 4.5f, P.Y - 4.5f, 9.f, 9.f);
+			DrawRect(FLinearColor::White, P.X - 3.6f, P.Y - 3.6f, 7.2f, 7.2f);
+			DrawRect(C, P.X - 2.6f, P.Y - 2.6f, 5.2f, 5.2f);
+		}
+	}
+
+	if (const ATPS_Player* LocalTPS = Cast<ATPS_Player>(LocalPawn))
+	{
+		if (TPSAOSTeamUtils::IsActorAlive(LocalTPS))
+		{
+			const FVector2D P = WorldToMap(LocalTPS->GetActorLocation());
+			const FRotator ViewRot = LocalTPS->GetControlRotation();
+			const FVector Fwd = FRotationMatrix(FRotator(0.f, ViewRot.Yaw, 0.f)).GetUnitAxis(EAxis::X);
+			// Map world forward (X,Y) -> minimap screen dir (+Y, -X)
+			const FVector2D MapDir = FVector2D(Fwd.Y, -Fwd.X).GetSafeNormal();
+			const FVector2D MapRight(-MapDir.Y, MapDir.X);
+
+			// Directional vision cone lines
+			const float ConeLen = 22.f;
+			const float ConeSpread = 12.f;
+			const FVector2D ConeL = P + MapDir * ConeLen - MapRight * ConeSpread;
+			const FVector2D ConeR = P + MapDir * ConeLen + MapRight * ConeSpread;
+			DrawLine(P.X, P.Y, ConeL.X, ConeL.Y, FLinearColor(0.55f, 1.0f, 0.65f, 0.50f), 1.4f);
+			DrawLine(P.X, P.Y, ConeR.X, ConeR.Y, FLinearColor(0.55f, 1.0f, 0.65f, 0.50f), 1.4f);
+			DrawLine(ConeL.X, ConeL.Y, ConeR.X, ConeR.Y, FLinearColor(0.55f, 1.0f, 0.65f, 0.28f), 1.0f);
+
+			// Crisp local player chevron arrow
+			const FVector2D Tip = P + MapDir * 8.f;
+			const FVector2D BackL = P - MapDir * 4.5f - MapRight * 4.5f;
+			const FVector2D BackR = P - MapDir * 4.5f + MapRight * 4.5f;
+			DrawLine(BackL.X, BackL.Y, Tip.X, Tip.Y, DarkOutline, 3.6f);
+			DrawLine(BackR.X, BackR.Y, Tip.X, Tip.Y, DarkOutline, 3.6f);
+			DrawLine(BackL.X, BackL.Y, Tip.X, Tip.Y, FLinearColor(0.35f, 1.0f, 0.48f, 1.f), 2.2f);
+			DrawLine(BackR.X, BackR.Y, Tip.X, Tip.Y, FLinearColor(0.35f, 1.0f, 0.48f, 1.f), 2.2f);
+			DrawRect(FLinearColor::White, P.X - 2.f, P.Y - 2.f, 4.f, 4.f);
+		}
+	}
+}
+
+void ATPSAOSHUD::DrawCombatFeed()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	const float Now = World->GetTimeSeconds();
+	StructuredKillFeed.RemoveAll([Now](const FStructuredKillFeedItem& Item) { return Now >= Item.ExpireTime; });
+	if (StructuredKillFeed.Num() == 0)
+	{
+		return;
+	}
+
+	int32 LocalPlayerId = -999;
+	if (const APlayerController* PC = GetOwningPlayerController())
+	{
+		if (const APlayerState* PS = PC->PlayerState)
+		{
+			LocalPlayerId = PS->GetPlayerId();
+		}
+	}
+
+	const float W = Canvas->SizeX;
+	const float FeedW = 328.f;
+	const float BaseX = W - FeedW - 18.f;
+	float Y = 278.f;
+	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+
+	auto GetWeaponTag = [](EKillSourceType Src) -> FString
+	{
+		switch (Src)
+		{
+		case EKillSourceType::SniperRifle:  return TEXT("[SNIPER]");
+		case EKillSourceType::Shotgun:      return TEXT("[SHOTGUN]");
+		case EKillSourceType::Melee:        return TEXT("[KNIFE]");
+		case EKillSourceType::Turret:       return TEXT("[TURRET]");
+		case EKillSourceType::Boss:         return TEXT("[TITAN]");
+		case EKillSourceType::Minion:       return TEXT("[MINION]");
+		case EKillSourceType::Environment:  return TEXT("[ENV]");
+		case EKillSourceType::AssaultRifle:
+		default:                            return TEXT("[M4]");
+		}
+	};
+
+	const int32 MaxShow = FMath::Clamp(MaxKillFeedEntries, 1, 8);
+	const int32 StartIdx = FMath::Max(0, StructuredKillFeed.Num() - MaxShow);
+	for (int32 i = StructuredKillFeed.Num() - 1; i >= StartIdx; --i)
+	{
+		const FStructuredKillFeedItem& Item = StructuredKillFeed[i];
+		const FKillFeedEvent& Evt = Item.Event;
+		const float Age = Now - Item.SpawnTime;
+		const float Rem = Item.ExpireTime - Now;
+		const float InAlpha = FMath::Clamp(Age / 0.16f, 0.f, 1.f);
+		const float OutAlpha = FMath::Clamp(Rem / 0.65f, 0.f, 1.f);
+		const float Alpha = InAlpha * OutAlpha;
+		const float SlideX = (1.f - FMath::SmoothStep(0.f, 1.f, InAlpha)) * 42.f;
+		const float X = BaseX + SlideX;
+
+		const bool bLocalKill = (LocalPlayerId != -999 && Evt.KillerPlayerId == LocalPlayerId);
+		const FLinearColor BgCol = bLocalKill
+			? FLinearColor(0.08f, 0.14f, 0.22f, 0.86f * Alpha)
+			: FLinearColor(0.03f, 0.05f, 0.09f, 0.74f * Alpha);
+		const FLinearColor BorderCol = bLocalKill
+			? FLinearColor(1.0f, 0.78f, 0.22f, 0.95f * Alpha)
+			: FLinearColor(0.28f, 0.54f, 0.80f, 0.65f * Alpha);
+
+		DrawBorderedBox(X, Y, FeedW, 24.f, BgCol, BorderCol, bLocalKill ? 1.8f : 1.0f);
+		if (bLocalKill)
+		{
+			DrawRect(FLinearColor(1.0f, 0.78f, 0.22f, Alpha), X, Y, 3.5f, 24.f);
+		}
+
+		const FLinearColor BlueCol(0.30f, 0.80f, 1.0f, Alpha);
+		const FLinearColor RedCol(1.0f, 0.34f, 0.28f, Alpha);
+		const FLinearColor NeutralCol(0.95f, 0.82f, 0.32f, Alpha);
+
+		const FLinearColor KCol = (Evt.KillerTeam == ETeamType::Blue) ? BlueCol : ((Evt.KillerTeam == ETeamType::Red) ? RedCol : NeutralCol);
+		const FLinearColor VCol = (Evt.VictimTeam == ETeamType::Blue) ? BlueCol : ((Evt.VictimTeam == ETeamType::Red) ? RedCol : NeutralCol);
+
+		float CurX = X + 9.f;
+		const float TextY = Y + 4.f;
+		float TW = 0.f, TH = 0.f;
+
+		DrawText(Evt.KillerName, KCol, CurX, TextY, Font, 0.84f);
+		GetTextSize(Evt.KillerName, TW, TH, Font, 0.84f);
+		CurX += TW + 7.f;
+
+		const FString WTag = GetWeaponTag(Evt.WeaponSource);
+		DrawText(WTag, FLinearColor(0.86f, 0.90f, 0.96f, 0.92f * Alpha), CurX, TextY, Font, 0.78f);
+		GetTextSize(WTag, TW, TH, Font, 0.78f);
+		CurX += TW + 5.f;
+
+		if (Evt.bIsHeadshot)
+		{
+			const FString HSTag = TEXT("[HS]");
+			DrawText(HSTag, FLinearColor(1.0f, 0.22f, 0.16f, Alpha), CurX, TextY, Font, 0.78f);
+			GetTextSize(HSTag, TW, TH, Font, 0.78f);
+			CurX += TW + 5.f;
+		}
+		if (Evt.bIsShutdown)
+		{
+			const FString SDTag = TEXT("[SD]");
+			DrawText(SDTag, FLinearColor(1.0f, 0.75f, 0.18f, Alpha), CurX, TextY, Font, 0.78f);
+			GetTextSize(SDTag, TW, TH, Font, 0.78f);
+			CurX += TW + 5.f;
+		}
+
+		DrawText(Evt.VictimName, VCol, CurX, TextY, Font, 0.84f);
+		Y += 27.f;
+	}
+}
+
+void ATPSAOSHUD::HandleKillConfirmed(const FKillConfirmData& ConfirmData)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return;
+	}
+	if (const ATPSAOSGameState* GS = World->GetGameState<ATPSAOSGameState>())
+	{
+		if (GS->bEndCinematicActive)
+		{
+			return;
+		}
+	}
+
+	const float Now = World->GetTimeSeconds();
+	TPSAOSFeel::PlayKillConfirmSound(World, ConfirmData);
+
+	// 1) Differentiated Kill Hitmarker (Minion = subtle cyan-white mini-X; Player/Obj = bold crimson pop-X)
+	bKillHitmarkerMinion = (ConfirmData.TargetType == EKillTargetType::Minion);
+	bKillHitmarkerHeadshot = ConfirmData.bIsHeadshot;
+	KillHitmarkerDuration = bKillHitmarkerMinion ? 0.24f : 0.56f;
+	KillHitmarkerExpireTime = Now + KillHitmarkerDuration;
+
+	// 2) Floating ELIMINATED / Reward popup (do not overwrite an active Player/Boss/Turret banner with a Minion kill)
+	const bool bHighPriorityActive = (Now < KillConfirmExpireTime) && (ActiveKillConfirm.TargetType != EKillTargetType::Minion);
+	if (ConfirmData.TargetType != EKillTargetType::Minion || !bHighPriorityActive)
+	{
+		ActiveKillConfirm = ConfirmData;
+		KillConfirmSpawnTime = Now;
+		KillConfirmExpireTime = Now + ((ConfirmData.TargetType == EKillTargetType::Minion) ? 1.05f : 1.95f);
+	}
+
+	// 3) Queue personal Special Kill banners cleanly (priority order, no overlap)
+	FString LocalName = TEXT("YOU");
+	ETeamType LocalTeam = ETeamType::Blue;
+	if (const APlayerController* PC = GetOwningPlayerController())
+	{
+		if (const ATPSAOSPlayerState* PS = PC->GetPlayerState<ATPSAOSPlayerState>())
+		{
+			if (!PS->GetPlayerName().IsEmpty()) LocalName = PS->GetPlayerName();
+			LocalTeam = PS->Team;
+		}
+	}
+	auto Enqueue = [&](ESpecialKillEvent Evt)
+	{
+		if (Evt == ESpecialKillEvent::None) return;
+		FQueuedSpecialBanner B;
+		B.KillerName = LocalName;
+		B.KillerTeam = LocalTeam;
+		B.Event = Evt;
+		B.bIsLocalKiller = true;
+		SpecialBannerQueue.Add(B);
+	};
+	if (ConfirmData.bIsFirstBlood) Enqueue(ESpecialKillEvent::FirstBlood);
+	if (ConfirmData.bIsShutdown) Enqueue(ESpecialKillEvent::Shutdown);
+	Enqueue(ConfirmData.MultiKillEvent);
+	Enqueue(ConfirmData.StreakEvent);
+}
+
+void ATPSAOSHUD::HandleKillFeedReceived(const FKillFeedEvent& KillEvent)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return;
+	}
+	const float Now = World->GetTimeSeconds();
+	FStructuredKillFeedItem Item;
+	Item.Event = KillEvent;
+	Item.SpawnTime = Now;
+	Item.ExpireTime = Now + FMath::Max(1.0f, KillFeedDuration);
+	StructuredKillFeed.Add(Item);
+	const int32 MaxCap = FMath::Clamp(MaxKillFeedEntries, 1, 8);
+	while (StructuredKillFeed.Num() > MaxCap)
+	{
+		StructuredKillFeed.RemoveAt(0);
+	}
+}
+
+void ATPSAOSHUD::HandleSpecialKillBroadcast(const FString& KillerName, ETeamType KillerTeam, ESpecialKillEvent SpecialEvent)
+{
+	if (SpecialEvent == ESpecialKillEvent::None)
+	{
+		return;
+	}
+	// Avoid duplicating a banner already queued locally by HandleKillConfirmed for the local killer
+	if (const APlayerController* PC = GetOwningPlayerController())
+	{
+		if (const APlayerState* PS = PC->PlayerState)
+		{
+			if (PS->GetPlayerName() == KillerName)
+			{
+				return;
+			}
+		}
+	}
+	FQueuedSpecialBanner B;
+	B.KillerName = KillerName;
+	B.KillerTeam = KillerTeam;
+	B.Event = SpecialEvent;
+	B.bIsLocalKiller = false;
+	SpecialBannerQueue.Add(B);
+}
+
+void ATPSAOSHUD::DrawKillConfirmation()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	const float W = Canvas->SizeX;
+	const float H = Canvas->SizeY;
+	const float CX = W * 0.5f;
+	const float CY = H * 0.5f;
+	const float Now = World->GetTimeSeconds();
+	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
+
+	// 1) Crimson Kill Hitmarker (or compact Minion Kill X) at screen center
+	if (Now < KillHitmarkerExpireTime && KillHitmarkerDuration > 0.01f)
+	{
+		const float LifeFrac = FMath::Clamp((KillHitmarkerExpireTime - Now) / KillHitmarkerDuration, 0.f, 1.f);
+		const float Alpha = FMath::Clamp(LifeFrac * 1.45f, 0.f, 1.f);
+		const float Pop = 1.0f + (bKillHitmarkerMinion ? 0.22f : 0.55f) * (LifeFrac * LifeFrac);
+		const float Dirs[4][2] = { { -1.f, -1.f }, { 1.f, -1.f }, { -1.f, 1.f }, { 1.f, 1.f } };
+
+		if (bKillHitmarkerMinion)
+		{
+			const float In = 5.f * Pop;
+			const float Out = 13.f * Pop;
+			const FLinearColor Col(0.45f, 0.95f, 1.0f, Alpha);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				DrawLine(CX + Dirs[i][0] * Out, CY + Dirs[i][1] * Out, CX + Dirs[i][0] * In, CY + Dirs[i][1] * In, Col, 2.4f);
+			}
+		}
+		else
+		{
+			const float In1 = 7.f * Pop;
+			const float Out1 = 24.f * Pop;
+			const float In2 = 27.f * Pop;
+			const float Out2 = 34.f * Pop;
+			const FLinearColor Shadow(0.f, 0.f, 0.f, 0.80f * Alpha);
+			const FLinearColor Crimson(1.0f, 0.10f, 0.08f, Alpha);
+			const FLinearColor Gold(1.0f, 0.82f, 0.24f, Alpha);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				DrawLine(CX + Dirs[i][0] * Out1 + 1.5f, CY + Dirs[i][1] * Out1 + 1.5f, CX + Dirs[i][0] * In1 + 1.5f, CY + Dirs[i][1] * In1 + 1.5f, Shadow, 5.2f);
+				DrawLine(CX + Dirs[i][0] * Out1, CY + Dirs[i][1] * Out1, CX + Dirs[i][0] * In1, CY + Dirs[i][1] * In1, Crimson, 4.2f);
+				if (bKillHitmarkerHeadshot)
+				{
+					DrawLine(CX + Dirs[i][0] * Out2, CY + Dirs[i][1] * Out2, CX + Dirs[i][0] * In2, CY + Dirs[i][1] * In2, Gold, 3.0f);
+				}
+			}
+		}
+	}
+
+	// 2) Lower-Center ELIMINATED + Victim Name + Floating +XP Reward
+	if (Now < KillConfirmExpireTime)
+	{
+		const float TotalDur = FMath::Max(0.2f, KillConfirmExpireTime - KillConfirmSpawnTime);
+		const float Age = Now - KillConfirmSpawnTime;
+		const float Rem = KillConfirmExpireTime - Now;
+		const float InAlpha = FMath::Clamp(Age / 0.12f, 0.f, 1.f);
+		const float OutAlpha = FMath::Clamp(Rem / 0.40f, 0.f, 1.f);
+		const float Alpha = InAlpha * OutAlpha;
+		const float FloatUp = (Age / TotalDur) * 26.f;
+		const float PopScale = FMath::Lerp(1.24f, 1.0f, FMath::SmoothStep(0.f, 1.f, InAlpha));
+
+		if (ActiveKillConfirm.TargetType == EKillTargetType::Minion)
+		{
+			const FString RewardStr = FString::Printf(TEXT("+%d XP"), ActiveKillConfirm.XPReward);
+			float RW = 0.f, RH = 0.f;
+			GetTextSize(RewardStr, RW, RH, Font, 0.95f);
+			DrawText(RewardStr, FLinearColor(0.55f, 0.96f, 1.0f, Alpha), CX - RW * 0.5f, H * 0.58f - FloatUp, Font, 0.95f);
+			return;
+		}
+
+		FString Header = ActiveKillConfirm.bIsHeadshot ? TEXT("HEADSHOT ELIMINATION") : TEXT("ELIMINATED");
+		FLinearColor AccentCol(1.0f, 0.24f, 0.18f, Alpha);
+		if (ActiveKillConfirm.TargetType == EKillTargetType::NeutralOverload)
+		{
+			Header = TEXT("OVERLOAD BUFF ACQUIRED");
+			AccentCol = FLinearColor(1.0f, 0.64f, 0.14f, Alpha);
+		}
+		else if (ActiveKillConfirm.TargetType == EKillTargetType::NeutralBarrier)
+		{
+			Header = TEXT("BARRIER BUFF ACQUIRED");
+			AccentCol = FLinearColor(0.22f, 0.92f, 0.88f, Alpha);
+		}
+		else if (ActiveKillConfirm.TargetType == EKillTargetType::Turret)
+		{
+			Header = TEXT("TURRET DESTROYED");
+			AccentCol = FLinearColor(1.0f, 0.72f, 0.18f, Alpha);
+		}
+		else if (ActiveKillConfirm.TargetType == EKillTargetType::CentralBoss)
+		{
+			Header = TEXT("BOSS ELIMINATED");
+			AccentCol = FLinearColor(1.0f, 0.82f, 0.22f, Alpha);
+		}
+
+		const float BaseY = H * 0.63f - FloatUp;
+		float HW = 0.f, HH = 0.f;
+		GetTextSize(Header, HW, HH, Font, 1.15f * PopScale);
+		DrawText(Header, AccentCol, CX - HW * 0.5f, BaseY, Font, 1.15f * PopScale);
+
+		FString Detail = ActiveKillConfirm.VictimName;
+		if (ActiveKillConfirm.XPReward > 0)
+		{
+			Detail += FString::Printf(TEXT("   +%d XP"), ActiveKillConfirm.XPReward);
+		}
+		float DW = 0.f, DH = 0.f;
+		GetTextSize(Detail, DW, DH, Font, 0.98f);
+		DrawText(Detail, FLinearColor(0.95f, 0.97f, 1.0f, Alpha), CX - DW * 0.5f, BaseY + 24.f, Font, 0.98f);
+	}
+}
+
+void ATPSAOSHUD::DrawSpecialKillBanner()
+{
+	UWorld* World = GetWorld();
+	if (Canvas == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	const float Now = World->GetTimeSeconds();
+	if (Now >= SpecialBannerExpireTime)
+	{
+		if (SpecialBannerQueue.Num() > 0)
+		{
+			ActiveSpecialBanner = SpecialBannerQueue[0];
+			SpecialBannerQueue.RemoveAt(0);
+			SpecialBannerSpawnTime = Now;
+			SpecialBannerExpireTime = Now + 2.35f;
+			TPSAOSFeel::PlaySpecialKillSound(World, ActiveSpecialBanner.Event);
+		}
+		else
+		{
+			return;
+		}
+	}
+
+	const float Age = Now - SpecialBannerSpawnTime;
+	const float Rem = SpecialBannerExpireTime - Now;
+	const float InAlpha = FMath::Clamp(Age / 0.16f, 0.f, 1.f);
+	const float OutAlpha = FMath::Clamp(Rem / 0.45f, 0.f, 1.f);
+	const float Alpha = InAlpha * OutAlpha;
+	const float PopScale = FMath::Lerp(1.32f, 1.0f, FMath::SmoothStep(0.f, 1.f, InAlpha));
+
+	FString Title = TEXT("MULTI KILL");
+	FLinearColor Accent(1.0f, 0.78f, 0.22f, Alpha);
+	switch (ActiveSpecialBanner.Event)
+	{
+	case ESpecialKillEvent::FirstBlood:   Title = TEXT("FIRST BLOOD");   Accent = FLinearColor(1.0f, 0.18f, 0.14f, Alpha); break;
+	case ESpecialKillEvent::DoubleKill:   Title = TEXT("DOUBLE KILL");   Accent = FLinearColor(0.28f, 0.86f, 1.0f, Alpha); break;
+	case ESpecialKillEvent::TripleKill:   Title = TEXT("TRIPLE KILL");   Accent = FLinearColor(1.0f, 0.62f, 0.14f, Alpha); break;
+	case ESpecialKillEvent::QuadraKill:   Title = TEXT("QUADRA KILL");   Accent = FLinearColor(1.0f, 0.22f, 0.16f, Alpha); break;
+	case ESpecialKillEvent::KillingSpree: Title = TEXT("KILLING SPREE"); Accent = FLinearColor(0.32f, 0.96f, 0.68f, Alpha); break;
+	case ESpecialKillEvent::Rampage:      Title = TEXT("RAMPAGE");       Accent = FLinearColor(1.0f, 0.48f, 0.12f, Alpha); break;
+	case ESpecialKillEvent::Unstoppable:  Title = TEXT("UNSTOPPABLE");   Accent = FLinearColor(1.0f, 0.82f, 0.20f, Alpha); break;
+	case ESpecialKillEvent::Shutdown:     Title = TEXT("SHUTDOWN");      Accent = FLinearColor(0.95f, 0.30f, 1.0f, Alpha); break;
+	default: return;
+	}
+
+	const float W = Canvas->SizeX;
+	const float CX = W * 0.5f;
+	const float Y = 114.f;
+	const float BoxW = 340.f;
+	const float BoxH = 54.f;
+	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
+
+	DrawBorderedBox(CX - BoxW * 0.5f, Y, BoxW, BoxH, FLinearColor(0.02f, 0.04f, 0.08f, 0.84f * Alpha), Accent, 2.0f);
+	DrawRect(Accent, CX - BoxW * 0.5f + 12.f, Y + 5.f, BoxW - 24.f, 2.5f);
+
+	float TW = 0.f, TH = 0.f;
+	GetTextSize(Title, TW, TH, Font, 1.38f * PopScale);
+	DrawText(Title, Accent, CX - TW * 0.5f, Y + 11.f, Font, 1.38f * PopScale);
+
+	float KW = 0.f, KH = 0.f;
+	GetTextSize(ActiveSpecialBanner.KillerName, KW, KH, Font, 0.88f);
+	DrawText(ActiveSpecialBanner.KillerName, FLinearColor(0.92f, 0.95f, 1.0f, 0.92f * Alpha), CX - KW * 0.5f, Y + 34.f, Font, 0.88f);
 }

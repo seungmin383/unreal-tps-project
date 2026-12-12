@@ -5,8 +5,17 @@
 #include "TPSAOSTypes.h"
 #include "TPSAOSGameState.generated.h"
 
+class ACameraActor;
+class ADirectionalLight;
+class ASkyLight;
+class AExponentialHeightFog;
+class UMaterialInstanceDynamic;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMatchAnnouncement, const FText&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMatchPhaseChanged, EMatchPhase, NewPhase);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnDayNightCycleCompleted, int32, NewCycleCount);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnKillFeedReceived, const FKillFeedEvent&, KillEvent);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnSpecialKillBroadcast, const FString&, KillerName, ETeamType, KillerTeam, ESpecialKillEvent, SpecialEvent);
 
 UCLASS()
 class MIDDLE_TEST_API ATPSAOSGameState : public AGameStateBase
@@ -16,6 +25,8 @@ class MIDDLE_TEST_API ATPSAOSGameState : public AGameStateBase
 public:
 	ATPSAOSGameState();
 
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaTime) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 public:
@@ -65,11 +76,64 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|Lobby")
 	bool bIsPracticeMode = false;
 
+	/** Real-time Day -> Night (2 min) -> Day (1 min) cycle */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|DayNight")
+	bool bEnableDayNightCycle = true;
+
+	/** Duration of Day -> Sunset -> Nightfall (seconds, default 120s = 2 minutes) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|DayNight")
+	float DayToNightDuration = 120.f;
+
+	/** Duration of Night -> Dawn -> Day (seconds, default 60s = 1 minute) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|DayNight")
+	float NightToDayDuration = 60.f;
+
+	/** 0.0..0.5 = Day -> Sunset -> Nightfall (2m), 0.5..1.0 = Night -> Dawn -> Day (1m) */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|DayNight")
+	float TimeOfDayNormalized = 0.f;
+
+	/** Number of full Day -> Night -> Day cycles completed this match */
+	UPROPERTY(ReplicatedUsing = OnRep_DayNightCycleCount, BlueprintReadOnly, Category = "Match|DayNight")
+	int32 DayNightCycleCount = 0;
+
+	/** Fractional MaxHP increase applied to all monsters per completed day-night cycle (e.g. 0.12 = +12% per cycle) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|DayNight")
+	float MonsterHPScalePerCycle = 0.12f;
+
+	/** Fractional Attack Damage increase applied to all monsters per completed day-night cycle (e.g. 0.10 = +10% per cycle) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|DayNight")
+	float MonsterAttackScalePerCycle = 0.10f;
+
+	UFUNCTION(BlueprintPure, Category = "Match|DayNight")
+	int32 GetDayNightCycleCount() const { return DayNightCycleCount; }
+
+	UFUNCTION(BlueprintPure, Category = "Match|DayNight")
+	float GetMonsterHPMultiplier() const { return 1.f + FMath::Max(0, DayNightCycleCount) * FMath::Max(0.f, MonsterHPScalePerCycle); }
+
+	UFUNCTION(BlueprintPure, Category = "Match|DayNight")
+	float GetMonsterAttackMultiplier() const { return 1.f + FMath::Max(0, DayNightCycleCount) * FMath::Max(0.f, MonsterAttackScalePerCycle); }
+
+	UFUNCTION(BlueprintCallable, Category = "Match|DayNight")
+	void AdvanceDayNightCycle(int32 CyclesToAdd = 1);
+
+	UFUNCTION(BlueprintPure, Category = "Match|DayNight")
+	bool IsNightTime() const;
+
+	/** True when sunset deepens toward night and throughout night until dawn */
+	UFUNCTION(BlueprintPure, Category = "Match|DayNight")
+	bool IsNightVisionRecommended() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Match|DayNight")
+	void SetTimeOfDayNormalized(float NewNormalizedTime);
+
 	UPROPERTY(BlueprintAssignable, Category = "Match|Events")
 	FOnMatchAnnouncement OnMatchAnnouncement;
 
 	UPROPERTY(BlueprintAssignable, Category = "Match|Events")
 	FOnMatchPhaseChanged OnMatchPhaseChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "Match|Events")
+	FOnDayNightCycleCompleted OnDayNightCycleCompleted;
 
 	UFUNCTION(NetMulticast, Reliable)
 	void Multicast_BroadcastAnnouncement(const FText& Message);
@@ -83,4 +147,114 @@ public:
 protected:
 	UFUNCTION()
 	void OnRep_MatchPhase();
+
+	UFUNCTION()
+	void OnRep_DayNightCycleCount();
+
+	void HandleDayNightCycleCompleted();
+	void CacheDayNightActors();
+	void UpdateDayNightLighting();
+
+	TWeakObjectPtr<ADirectionalLight> CachedSunLight;
+	TWeakObjectPtr<ASkyLight> CachedSkyLight;
+	TWeakObjectPtr<AExponentialHeightFog> CachedHeightFog;
+
+public:
+	/** Match-End Core Destruction & Color-Inversion Cinematic (appended at end) */
+	UPROPERTY(ReplicatedUsing = OnRep_EndCinematic, BlueprintReadOnly, Category = "Match|EndCinematic")
+	bool bEndCinematicActive = false;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|EndCinematic")
+	ETeamType DestroyedCoreTeam = ETeamType::None;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|EndCinematic")
+	FVector_NetQuantize DestroyedCoreLocation = FVector::ZeroVector;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|EndCinematic")
+	FVector_NetQuantize LastCoreImpactLocation = FVector::ZeroVector;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|EndCinematic")
+	float EndCinematicStartServerTime = 0.f;
+
+	/** Editable cinematic timeline timings (seconds) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|EndCinematic")
+	float CameraBlendDuration = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|EndCinematic")
+	float CoreExplosionDelay = 1.6f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|EndCinematic")
+	float WaveExpandDuration = 2.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|EndCinematic")
+	float WaveMaxRadius = 11500.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|EndCinematic")
+	float ResultUIDelay = 3.8f;
+
+	UFUNCTION(BlueprintCallable, Category = "Match|EndCinematic")
+	void TriggerCoreDestructionCinematic(ETeamType InDestroyedTeam, ETeamType InWinningTeam, const FVector& InCoreLoc, const FVector& InImpactLoc);
+
+	UFUNCTION(BlueprintPure, Category = "Match|EndCinematic")
+	bool IsMatchEndedOrCinematic() const { return MatchPhase == EMatchPhase::Ended || bEndCinematicActive; }
+
+	UFUNCTION(BlueprintPure, Category = "Match|EndCinematic")
+	float GetEndCinematicElapsed() const;
+
+	UFUNCTION(BlueprintPure, Category = "Match|EndCinematic")
+	bool IsEndCinematicResultReady() const;
+
+	UFUNCTION(BlueprintPure, Category = "Match|EndCinematic")
+	float GetCurrentWaveRadius() const { return CurrentWaveRadius; }
+
+	UFUNCTION(BlueprintPure, Category = "Match|EndCinematic")
+	float GetCurrentFullScreenBlend() const { return CurrentFullScreenBlend; }
+
+protected:
+	UFUNCTION()
+	void OnRep_EndCinematic();
+
+	void StartLocalEndCinematic();
+	void TickEndCinematic(float DeltaTime);
+	void DuckAmbientAudio(float VolumeScale);
+
+	UPROPERTY(Transient)
+	ACameraActor* EndCinematicCamera = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* InversionWaveMID = nullptr;
+
+	bool bLocalCinematicStarted = false;
+	bool bSilenceTriggered = false;
+	bool bExplosionTriggered = false;
+	bool bFullInversionCompleted = false;
+	float NextOverloadPulseTime = 0.5f;
+	float CurrentWaveRadius = 0.f;
+	float CurrentFullScreenBlend = 0.f;
+	FVector CinematicCamStartLoc = FVector::ZeroVector;
+	FVector CinematicCamTargetLoc = FVector::ZeroVector;
+	float CinematicShakeRemaining = 0.f;
+	float CinematicShakeDuration = 0.55f;
+
+public:
+	/** Kill Feed & Special Kill Broadcast (appended at end) */
+	UPROPERTY(BlueprintAssignable, Category = "Match|KillFeed")
+	FOnKillFeedReceived OnKillFeedReceived;
+
+	UPROPERTY(BlueprintAssignable, Category = "Match|KillFeed")
+	FOnSpecialKillBroadcast OnSpecialKillBroadcast;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|KillFeed")
+	float MultiKillWindowSeconds = 8.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|KillFeed")
+	int32 ShutdownStreakThreshold = 3;
+
+	bool bFirstBloodClaimed = false;
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_BroadcastKillFeed(const FKillFeedEvent& Event);
+
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_BroadcastSpecialKill(const FString& KillerName, ETeamType KillerTeam, ESpecialKillEvent SpecialEvent);
 };

@@ -1,7 +1,12 @@
 #include "TurretActor.h"
 
+#include "BulletTracer.h"
+#include "CentralBoss.h"
 #include "RobotMinion.h"
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameMode.h"
+#include "TPSAOSGameState.h"
+#include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
 #include "Components/DecalComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -91,13 +96,12 @@ ATurretActor::ATurretActor()
 		RangeIndicatorDecal->SetDecalMaterial(RangeIndicatorMaterial);
 	}
 
-	// Out-of-range hexagonal energy shield dome sized to exact AttackRange radius (Sphere radius = 50cm at scale 1)
+	// Out-of-range hexagonal energy shield wrapped tightly around the turret body (Sphere radius = 50cm at scale 1)
 	OutOfRangeShieldMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("OutOfRangeShieldMesh"));
 	OutOfRangeShieldMesh->SetupAttachment(RootComponent);
 	OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
 	OutOfRangeShieldMesh->SetRelativeLocation(FVector::ZeroVector);
-	const float InitialDomeScale = AttackRange / 50.f;
-	OutOfRangeShieldMesh->SetWorldScale3D(FVector(InitialDomeScale, InitialDomeScale, InitialDomeScale * 0.75f));
+	OutOfRangeShieldMesh->SetWorldScale3D(FVector(10.4f, 10.4f, 11.6f));
 	OutOfRangeShieldMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	OutOfRangeShieldMesh->SetCastShadow(false);
 	OutOfRangeShieldMesh->SetReceivesDecals(false);
@@ -149,10 +153,9 @@ void ATurretActor::BeginPlay()
 	}
 	if (OutOfRangeShieldMesh != nullptr)
 	{
-		const float DomeScale = AttackRange / 50.f;
 		OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
-		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation());
-		OutOfRangeShieldMesh->SetWorldScale3D(FVector(DomeScale, DomeScale, DomeScale * 0.75f));
+		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation() + FVector(0.f, 0.f, 320.f));
+		OutOfRangeShieldMesh->SetWorldScale3D(FVector(10.4f, 10.4f, 11.6f));
 		OutOfRangeShieldMesh->SetVisibility(false);
 	}
 	ShieldVisualAlpha = 0.f;
@@ -276,6 +279,13 @@ void ATurretActor::Tick(float DeltaTime)
 	{
 		return;
 	}
+	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			return;
+		}
+	}
 
 	AttackCooldown -= DeltaTime;
 	if (AttackCooldown <= 0.f && BestTarget != nullptr)
@@ -306,6 +316,18 @@ bool ATurretActor::HasEnemyMinionInRange() const
 			}
 		}
 	}
+	for (TActorIterator<ACentralBoss> It(GetWorld()); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss != nullptr && Boss->IsAlliedLanePush() &&
+			TPSAOSTeamUtils::IsActorAlive(Boss) && TPSAOSTeamUtils::AreEnemies(this, Boss))
+		{
+			if (FVector::DistSquared2D(MyLoc, Boss->GetActorLocation()) <= RangeSq)
+			{
+				return true;
+			}
+		}
+	}
 	return false;
 }
 
@@ -319,7 +341,7 @@ AActor* ATurretActor::FindBestTarget() const
 	const float RangeSq = FMath::Square(AttackRange);
 	const FVector MyLoc = GetActorLocation();
 
-	// Priority 1: Closest enemy minion in range
+	// Priority 1: Closest enemy minion or enemy allied lane-pushing boss in range
 	AActor* BestMinion = nullptr;
 	float BestMinionDistSq = RangeSq;
 	for (TActorIterator<ARobotMinion> It(GetWorld()); It; ++It)
@@ -332,6 +354,20 @@ AActor* ATurretActor::FindBestTarget() const
 			{
 				BestMinionDistSq = DistSq;
 				BestMinion = Minion;
+			}
+		}
+	}
+	for (TActorIterator<ACentralBoss> It(GetWorld()); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss != nullptr && Boss->IsAlliedLanePush() &&
+			TPSAOSTeamUtils::IsActorAlive(Boss) && TPSAOSTeamUtils::AreEnemies(this, Boss))
+		{
+			const float DistSq = FVector::DistSquared2D(MyLoc, Boss->GetActorLocation());
+			if (DistSq <= BestMinionDistSq)
+			{
+				BestMinionDistSq = DistSq;
+				BestMinion = Boss;
 			}
 		}
 	}
@@ -373,6 +409,37 @@ void ATurretActor::PerformAttack(AActor* Target)
 void ATurretActor::Multicast_OnAttackVisual_Implementation(FVector_NetQuantize TargetLocation)
 {
 	TriggerBarrelRecoil();
+
+	UWorld* World = GetWorld();
+	if (World == nullptr || bIsDestroyed)
+	{
+		return;
+	}
+
+	const FVector MuzzleLoc = (TurretBarrelMesh != nullptr)
+		? (TurretBarrelMesh->GetComponentLocation() + TurretBarrelMesh->GetForwardVector() * 110.f)
+		: (GetActorLocation() + FVector(0.f, 0.f, 340.f));
+	const FVector EndLoc(TargetLocation);
+	const FRotator ShotRot = (EndLoc - MuzzleLoc).Rotation();
+
+	const FLinearColor TeamCol = (Team == ETeamType::Blue)
+		? FLinearColor(0.12f, 0.72f, 1.0f, 1.0f)
+		: FLinearColor(1.0f, 0.24f, 0.12f, 1.0f);
+	const FLinearColor CoreCol = (Team == ETeamType::Blue)
+		? FLinearColor(0.85f, 0.97f, 1.0f, 1.0f)
+		: FLinearColor(1.0f, 0.90f, 0.78f, 1.0f);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ABulletTracer* Beam = World->SpawnActor<ABulletTracer>(ABulletTracer::StaticClass(), MuzzleLoc, FRotator::ZeroRotator, SpawnParams))
+	{
+		Beam->InitTracer(MuzzleLoc, EndLoc, TeamCol, CoreCol, 55000.f, 1100.f, 5.2f, 70.f, 0.22f, false, true);
+	}
+
+	TPSAOSFeel::SpawnNiagara(World, TEXT("/Game/MuzzleFlash/MuzzleFlash/Niagara/NS_MuzzleFlash.NS_MuzzleFlash"), MuzzleLoc, ShotRot, FVector(1.55f));
+	TPSAOSFeel::SpawnNiagara(World, TEXT("/Game/Fire_EXP_Vol01_Free/Niagara/EXP/NS_Sub_EXP_Small_002.NS_Sub_EXP_Small_002"), EndLoc, FRotator::ZeroRotator, FVector(0.55f));
+	TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Asset/SniperGun/Rifle.Rifle"), MuzzleLoc, ETPSAudioRange::Weapon, 0.92f, 0.64f, 0.74f);
+	TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Asset/StarterContent/Audio/Fire_Sparks01.Fire_Sparks01"), MuzzleLoc, ETPSAudioRange::Weapon, 0.42f, 0.85f, 0.95f);
 }
 
 void ATurretActor::Multicast_TriggerOutOfRangeShield_Implementation()
@@ -403,6 +470,7 @@ void ATurretActor::Multicast_TriggerOutOfRangeShield_Implementation()
 
 	ShieldVisualAlpha = 1.0f;
 	OutOfRangeShieldMesh->SetVisibility(true);
+	TPSAOSFeel::PlayBulletImpact(GetWorld(), GetActorLocation() + FVector(0.f, 0.f, 260.f), FVector::UpVector, ETPSImpactSurface::Shield);
 }
 
 void ATurretActor::TriggerBarrelRecoil()
@@ -507,6 +575,31 @@ float ATurretActor::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 		OnRep_Destroyed();
 		OnTurretDestroyed.Broadcast(this);
 
+		ATPS_Player* KillerPlayer = Cast<ATPS_Player>(EventInstigator ? EventInstigator->GetPawn() : DamageCauser);
+		if (KillerPlayer != nullptr)
+		{
+			FKillConfirmData Confirm;
+			Confirm.TargetType = EKillTargetType::Turret;
+			Confirm.VictimName = (Team == ETeamType::Blue) ? TEXT("BLUE TURRET") : TEXT("RED TURRET");
+			Confirm.XPReward = 0;
+			KillerPlayer->Client_NotifyKillConfirmed(Confirm);
+		}
+		if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+		{
+			FKillFeedEvent FeedEvt;
+			const APlayerState* KPS = KillerPlayer ? KillerPlayer->GetPlayerState() : nullptr;
+			FeedEvt.KillerName = (KPS != nullptr && !KPS->GetPlayerName().IsEmpty())
+				? KPS->GetPlayerName()
+				: ((Team == ETeamType::Blue) ? TEXT("RED TEAM") : TEXT("BLUE TEAM"));
+			FeedEvt.KillerTeam = (Team == ETeamType::Blue) ? ETeamType::Red : ETeamType::Blue;
+			FeedEvt.KillerPlayerId = KPS ? KPS->GetPlayerId() : -1;
+			FeedEvt.VictimName = (Team == ETeamType::Blue) ? TEXT("BLUE TURRET") : TEXT("RED TURRET");
+			FeedEvt.VictimTeam = Team;
+			FeedEvt.TargetType = EKillTargetType::Turret;
+			FeedEvt.WeaponSource = EKillSourceType::AssaultRifle;
+			GS->Multicast_BroadcastKillFeed(FeedEvt);
+		}
+
 		if (ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
 		{
 			GM->NotifyTurretDestroyed(this);
@@ -538,6 +631,7 @@ void ATurretActor::OnRep_Destroyed()
 		HidePart(TurretYawMesh);
 		HidePart(TurretHeadMesh);
 		HidePart(TurretBarrelMesh);
+		TPSAOSFeel::PlayStructureExplosion(GetWorld(), GetActorLocation(), false);
 	}
 	if (StatusText != nullptr)
 	{
@@ -546,10 +640,9 @@ void ATurretActor::OnRep_Destroyed()
 	}
 	if (OutOfRangeShieldMesh != nullptr)
 	{
-		const float DomeScale = AttackRange / 50.f;
 		OutOfRangeShieldMesh->SetUsingAbsoluteScale(true);
-		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation());
-		OutOfRangeShieldMesh->SetWorldScale3D(FVector(DomeScale, DomeScale, DomeScale * 0.75f));
+		OutOfRangeShieldMesh->SetWorldLocation(GetActorLocation() + FVector(0.f, 0.f, 320.f));
+		OutOfRangeShieldMesh->SetWorldScale3D(FVector(10.4f, 10.4f, 11.6f));
 		OutOfRangeShieldMesh->SetVisibility(false);
 	}
 	ShieldVisualAlpha = 0.f;

@@ -8,6 +8,8 @@
 
 class UStaticMeshComponent;
 class UTextRenderComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCoreHealthChanged, float, CurrentHP, float, MaxHP);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCoreImmunityChanged, bool, bIsImmune);
@@ -20,6 +22,7 @@ class MIDDLE_TEST_API AProductionCore : public AActor, public ITeamInterface
 public:
 	AProductionCore();
 
+	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
@@ -55,12 +58,34 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Core")
 	bool IsDestroyed() const { return bIsDestroyed; }
 
+	UFUNCTION(BlueprintPure, Category = "Core|Cinematic")
+	FVector GetLastHitImpactPoint() const;
+
+	void TriggerCinematicOverloadVisual(float Intensity, const FVector& ImpactPos);
+	void TriggerCinematicExplosionVisual();
+
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UStaticMeshComponent* CoreMesh = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UTextRenderComponent* StatusText = nullptr;
+
+	/** Hexagonal energy shield dome displayed while Core is immune (until required turrets are destroyed) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* ImmunityShieldMesh = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core|Shield")
+	UMaterialInterface* ShieldMaterial = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core|Shield")
+	float ShieldRadius = 560.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core|Shield")
+	float ShieldIdleOpacity = 0.42f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Core|Shield")
+	float ShieldIdleEmissive = 2.6f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Core")
 	ETeamType Team = ETeamType::Blue;
@@ -91,15 +116,32 @@ protected:
 	UFUNCTION()
 	void OnRep_Immune();
 
+	UFUNCTION()
+	void OnRep_Destroyed();
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnImmuneHit();
+
 	void UpdateStatusText();
+	void EnsureShieldSetup();
+	void UpdateShieldVisual(float DeltaTime);
 
 protected:
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ShieldMID = nullptr;
+
+	float ShieldFadeAlpha = 1.f;
+	float ShieldHitFlash = 0.f;
 	UPROPERTY(ReplicatedUsing = OnRep_Health, BlueprintReadOnly, Category = "Core")
 	float CurrentHP = 1800.f;
 
 	UPROPERTY(ReplicatedUsing = OnRep_Immune, BlueprintReadOnly, Category = "Core")
 	bool bIsImmune = true;
 
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Core")
+	UPROPERTY(ReplicatedUsing = OnRep_Destroyed, BlueprintReadOnly, Category = "Core")
 	bool bIsDestroyed = false;
+
+	FVector LastHitImpactPoint = FVector::ZeroVector;
+	bool bHasValidLastImpact = false;
+	bool bCinematicExplodedVisual = false;
 };

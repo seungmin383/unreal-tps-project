@@ -1,24 +1,84 @@
 #include "RobotMinion.h"
 
 #include "AIController.h"
+#include "BulletTracer.h"
+#include "CentralBoss.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
 #include "ProductionCore.h"
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameMode.h"
+#include "TPSAOSGameState.h"
+#include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
 #include "TurretActor.h"
 #include "Animation/AnimSequence.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SphereComponent.h"
 #include "Components/TextRenderComponent.h"
-#include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "Particles/ParticleSystem.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+	void SyncMinionOutlineStencil(USkeletalMeshComponent* Mesh, UWorld* World, ETeamType MinionTeam, bool bDead)
+	{
+		if (Mesh == nullptr)
+		{
+			return;
+		}
+		if (bDead)
+		{
+			if (Mesh->bRenderCustomDepth)
+			{
+				Mesh->SetRenderCustomDepth(false);
+			}
+			return;
+		}
+
+		ETeamType LocalTeam = ETeamType::None;
+		if (World != nullptr)
+		{
+			if (APlayerController* LocalPC = UGameplayStatics::GetPlayerController(World, 0))
+			{
+				if (APawn* LocalPawn = LocalPC->GetPawn())
+				{
+					LocalTeam = TPSAOSTeamUtils::GetActorTeam(LocalPawn);
+				}
+				if (LocalTeam == ETeamType::None)
+				{
+					if (const ATPSAOSPlayerState* PS = LocalPC->GetPlayerState<ATPSAOSPlayerState>())
+					{
+						LocalTeam = PS->Team;
+					}
+				}
+			}
+		}
+		if (LocalTeam == ETeamType::None)
+		{
+			LocalTeam = ETeamType::Blue;
+		}
+
+		// Friendly minion -> Blue (4), Enemy minion -> Red (3)
+		const int32 DesiredStencil = (MinionTeam == LocalTeam) ? 4 : 3;
+		if (!Mesh->bRenderCustomDepth)
+		{
+			Mesh->SetRenderCustomDepth(true);
+		}
+		if (Mesh->CustomDepthStencilValue != DesiredStencil)
+		{
+			Mesh->SetCustomDepthStencilValue(DesiredStencil);
+		}
+	}
+}
 
 ARobotMinion::ARobotMinion()
 {
@@ -113,7 +173,45 @@ ARobotMinion::ARobotMinion()
 
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
-		Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		// Smaller movement/physics collision capsule so minions maneuver smoothly without snagging
+		Capsule->InitCapsuleSize(26.f, 88.f);
+		// Bullets trace against BulletHitboxCapsule & HeadHitboxSphere instead of the smaller physics capsule
+		Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+	}
+
+	// Dedicated larger bullet/hitscan body hitbox (QueryOnly, blocks ECC_Visibility only)
+	BulletHitboxCapsule = CreateDefaultSubobject<UCapsuleComponent>(TEXT("BulletHitboxCapsule"));
+	if (BulletHitboxCapsule != nullptr)
+	{
+		BulletHitboxCapsule->SetupAttachment(RootComponent);
+		BulletHitboxCapsule->InitCapsuleSize(56.f, 82.f);
+		BulletHitboxCapsule->SetRelativeLocation(FVector(0.f, 0.f, -6.f));
+		BulletHitboxCapsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		BulletHitboxCapsule->SetCollisionResponseToAllChannels(ECR_Ignore);
+		BulletHitboxCapsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		BulletHitboxCapsule->SetGenerateOverlapEvents(false);
+	}
+
+	// Dedicated head hitbox collider attached to the 'head' bone (minion SkeletalMeshes have no PhysicsAsset)
+	HeadHitboxSphere = CreateDefaultSubobject<USphereComponent>(TEXT("HeadHitboxSphere"));
+	if (HeadHitboxSphere != nullptr)
+	{
+		if (GetMesh() != nullptr)
+		{
+			HeadHitboxSphere->SetupAttachment(GetMesh(), FName(TEXT("head")));
+		}
+		else
+		{
+			HeadHitboxSphere->SetupAttachment(RootComponent);
+		}
+		HeadHitboxSphere->SetUsingAbsoluteScale(true);
+		HeadHitboxSphere->SetWorldScale3D(FVector::OneVector);
+		HeadHitboxSphere->InitSphereRadius(24.f);
+		HeadHitboxSphere->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		HeadHitboxSphere->SetCollisionResponseToAllChannels(ECR_Ignore);
+		HeadHitboxSphere->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		HeadHitboxSphere->SetGenerateOverlapEvents(false);
+		HeadHitboxSphere->ComponentTags.Add(FName(TEXT("Headshot")));
 	}
 
 	StatusText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusText"));
@@ -136,6 +234,10 @@ ARobotMinion::ARobotMinion()
 		MoveComp->RotationRate = FRotator(0.f, 260.f, 0.f);
 		MoveComp->MaxAcceleration = 900.f;
 		MoveComp->BrakingDecelerationWalking = 900.f;
+		MoveComp->bUseRVOAvoidance = true;
+		MoveComp->AvoidanceConsiderationRadius = 150.f;
+		MoveComp->AvoidanceWeight = 0.5f;
+		MoveComp->bRequestedMoveUseAcceleration = true;
 	}
 }
 
@@ -144,6 +246,7 @@ void ARobotMinion::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ARobotMinion, Team);
 	DOREPLIFETIME(ARobotMinion, MinionType);
+	DOREPLIFETIME(ARobotMinion, MaxHP);
 	DOREPLIFETIME(ARobotMinion, CurrentHP);
 	DOREPLIFETIME(ARobotMinion, bIsDead);
 	DOREPLIFETIME(ARobotMinion, bIsBossEmpowered);
@@ -155,13 +258,28 @@ void ARobotMinion::BeginPlay()
 
 	if (HasAuthority())
 	{
-		CurrentHP = MaxHP;
+		if (!bBaseStatsCached)
+		{
+			BaseMaxHP = MaxHP;
+			BaseAttackDamage = AttackDamage;
+			bBaseStatsCached = true;
+			CurrentHP = MaxHP;
+			if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+			{
+				ApplyDayNightScaling(GS->GetMonsterHPMultiplier(), GS->GetMonsterAttackMultiplier());
+			}
+		}
+		else
+		{
+			CurrentHP = MaxHP;
+		}
 	}
 
 	if (!bVisualsInitialized)
 	{
 		ApplyMinionVisuals();
 	}
+	SyncMinionOutlineStencil(GetMesh(), GetWorld(), Team, bIsDead);
 }
 
 void ARobotMinion::InitMinion(ETeamType InTeam, EMinionType InType, const TArray<FVector>& InWaypoints, bool bEmpoweredByBoss)
@@ -213,7 +331,15 @@ void ARobotMinion::InitMinion(ETeamType InTeam, EMinionType InType, const TArray
 		AttackDamage *= 1.3f;
 	}
 
+	BaseMaxHP = MaxHP;
+	BaseAttackDamage = AttackDamage;
+	bBaseStatsCached = true;
+
 	CurrentHP = MaxHP;
+	if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		ApplyDayNightScaling(GS->GetMonsterHPMultiplier(), GS->GetMonsterAttackMultiplier());
+	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		MoveComp->MaxWalkSpeed = MoveSpeed;
@@ -226,6 +352,37 @@ void ARobotMinion::InitMinion(ETeamType InTeam, EMinionType InType, const TArray
 	UpdateStatusText();
 }
 
+void ARobotMinion::ApplyDayNightScaling(float HPMultiplier, float AttackMultiplier)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (!bBaseStatsCached)
+	{
+		BaseMaxHP = MaxHP;
+		BaseAttackDamage = AttackDamage;
+		bBaseStatsCached = true;
+	}
+
+	const float ClampedHPMult = FMath::Max(1.f, HPMultiplier);
+	const float ClampedAtkMult = FMath::Max(1.f, AttackMultiplier);
+	const float OldMaxHP = FMath::Max(1.f, MaxHP);
+	const float HPRatio = bIsDead ? 0.f : FMath::Clamp(CurrentHP / OldMaxHP, 0.f, 1.f);
+
+	MaxHP = FMath::RoundToFloat(BaseMaxHP * ClampedHPMult);
+	AttackDamage = BaseAttackDamage * ClampedAtkMult;
+
+	if (!bIsDead)
+	{
+		CurrentHP = FMath::Clamp(HPRatio * MaxHP, 1.f, MaxHP);
+		OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	}
+
+	UpdateStatusText();
+}
+
 void ARobotMinion::OnRep_VisualProfile()
 {
 	ApplyMinionVisuals();
@@ -235,6 +392,7 @@ void ARobotMinion::OnRep_VisualProfile()
 void ARobotMinion::ApplyMinionVisuals()
 {
 	bVisualsInitialized = true;
+	SyncMinionOutlineStencil(GetMesh(), GetWorld(), Team, bIsDead);
 
 	USkeletalMeshComponent* SkMeshComp = GetMesh();
 	if (SkMeshComp != nullptr)
@@ -242,6 +400,10 @@ void ARobotMinion::ApplyMinionVisuals()
 		USkeletalMesh* TargetMesh = MeleeMesh;
 		float MeshScale = 2.85f;
 		float TextHeight = 240.f;
+		float MoveCapsuleRadius = 26.f;
+		float HitboxRadius = 56.f;
+		float HitboxHalfHeight = 82.f;
+		float HeadRadius = 28.f;
 
 		switch (MinionType)
 		{
@@ -250,19 +412,58 @@ void ARobotMinion::ApplyMinionVisuals()
 			TargetMesh = MeleeMesh;
 			MeshScale = 2.85f;
 			TextHeight = 240.f;
+			MoveCapsuleRadius = 26.f;
+			HitboxRadius = 56.f;
+			HitboxHalfHeight = 82.f;
+			HeadRadius = 28.f;
 			break;
 		case EMinionType::RangedSupport:
 			// Raw ~97.9cm (crouched ~86cm) -> ~181cm visual height (matches 180cm player)
 			TargetMesh = RangedMesh;
 			MeshScale = 2.10f;
 			TextHeight = 215.f;
+			MoveCapsuleRadius = 22.f;
+			HitboxRadius = 48.f;
+			HitboxHalfHeight = 72.f;
+			HeadRadius = 26.f;
 			break;
 		case EMinionType::Siege:
 			// Raw ~93.6cm (crouched ~83cm) -> ~270cm visual height (1.5x player height)
 			TargetMesh = SiegeMesh;
 			MeshScale = 3.25f;
 			TextHeight = 320.f;
+			MoveCapsuleRadius = 36.f;
+			HitboxRadius = 78.f;
+			HitboxHalfHeight = 106.f;
+			HeadRadius = 38.f;
 			break;
+		}
+
+		// Movement/physics collision capsule: smaller than visual body
+		if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+		{
+			Capsule->SetCapsuleSize(MoveCapsuleRadius, 88.f, true);
+			Capsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		}
+
+		// Bullet/hitscan hitbox capsule: larger than visual body (bottom aligned to feet at Z=-88, top at neck so HeadHitboxSphere stays unobstructed)
+		if (BulletHitboxCapsule == nullptr && RootComponent != nullptr)
+		{
+			BulletHitboxCapsule = NewObject<UCapsuleComponent>(this, TEXT("BulletHitboxCapsule"));
+			if (BulletHitboxCapsule != nullptr)
+			{
+				BulletHitboxCapsule->SetupAttachment(RootComponent);
+				BulletHitboxCapsule->RegisterComponent();
+			}
+		}
+		if (BulletHitboxCapsule != nullptr)
+		{
+			BulletHitboxCapsule->SetCapsuleSize(HitboxRadius, HitboxHalfHeight, false);
+			BulletHitboxCapsule->SetRelativeLocation(FVector(0.f, 0.f, -88.f + HitboxHalfHeight));
+			BulletHitboxCapsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			BulletHitboxCapsule->SetCollisionResponseToAllChannels(ECR_Ignore);
+			BulletHitboxCapsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+			BulletHitboxCapsule->SetGenerateOverlapEvents(false);
 		}
 
 		if (TargetMesh != nullptr && SkMeshComp->GetSkeletalMeshAsset() != TargetMesh)
@@ -275,6 +476,15 @@ void ARobotMinion::ApplyMinionVisuals()
 		SkMeshComp->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
 		SkMeshComp->SetRelativeScale3D(FVector(MeshScale));
 		SkMeshComp->SetReceivesDecals(false);
+
+		if (HeadHitboxSphere != nullptr && SkMeshComp->DoesSocketExist(FName(TEXT("head"))))
+		{
+			HeadHitboxSphere->SetUsingAbsoluteScale(true);
+			HeadHitboxSphere->AttachToComponent(SkMeshComp, FAttachmentTransformRules::SnapToTargetNotIncludingScale, FName(TEXT("head")));
+			HeadHitboxSphere->SetRelativeLocation(FVector::ZeroVector);
+			HeadHitboxSphere->SetWorldScale3D(FVector::OneVector);
+			HeadHitboxSphere->SetSphereRadius(HeadRadius);
+		}
 
 		// Create dynamic material instance for team color rim/tint
 		TeamMID = SkMeshComp->CreateDynamicMaterialInstance(0);
@@ -346,6 +556,7 @@ void ARobotMinion::UpdateAnimationState(float DeltaTime)
 				GetMesh()->SetPosition(FMath::FRandRange(0.f, AnimLen), false);
 			}
 			bPlayingWalkAnim = true;
+			bPlayingAttackAnim = false;
 		}
 		// Dynamically match animation cadence to actual ground velocity to prevent foot sliding
 		float RefStrideSpeed = 420.f;
@@ -360,11 +571,38 @@ void ARobotMinion::UpdateAnimationState(float DeltaTime)
 		const float DynamicPlayRate = FMath::Clamp(Speed2D / RefStrideSpeed, 0.55f, 1.85f);
 		GetMesh()->SetPlayRate(DynamicPlayRate);
 	}
-	else if (!bIsMoving && bPlayingWalkAnim && IdleAnim != nullptr)
+	else if (!bIsMoving && (bPlayingWalkAnim || bPlayingAttackAnim) && IdleAnim != nullptr)
 	{
 		GetMesh()->PlayAnimation(IdleAnim, true);
 		GetMesh()->SetPlayRate(1.0f);
 		bPlayingWalkAnim = false;
+		bPlayingAttackAnim = false;
+	}
+}
+
+namespace
+{
+	float GetTargetSurfaceRadius2D(const AActor* Target)
+	{
+		if (Target == nullptr)
+		{
+			return 0.f;
+		}
+		if (Target->IsA<ATurretActor>() || Target->IsA<AProductionCore>())
+		{
+			FVector Origin, Extent;
+			Target->GetActorBounds(true, Origin, Extent);
+			return FMath::Max(Extent.X, Extent.Y);
+		}
+		if (const ACentralBoss* Boss = Cast<ACentralBoss>(Target))
+		{
+			if (const UCapsuleComponent* Cap = Boss->GetCapsuleComponent())
+			{
+				return Cap->GetScaledCapsuleRadius();
+			}
+			return 119.f;
+		}
+		return 0.f;
 	}
 }
 
@@ -372,11 +610,28 @@ void ARobotMinion::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	// Throttle outline stencil sync (~2 Hz) instead of every frame
+	const float NowTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	if (FMath::Fmod(NowTime + static_cast<float>(GetUniqueID() % 10) * 0.05f, 0.5f) < DeltaTime)
+	{
+		SyncMinionOutlineStencil(GetMesh(), GetWorld(), Team, bIsDead);
+	}
 	UpdateAnimationState(DeltaTime);
 
 	if (!HasAuthority() || bIsDead)
 	{
 		return;
+	}
+	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			if (AAIController* AICon = Cast<AAIController>(GetController()))
+			{
+				AICon->StopMovement();
+			}
+			return;
+		}
 	}
 
 	AttackCooldown = FMath::Max(0.f, AttackCooldown - DeltaTime);
@@ -385,8 +640,13 @@ void ARobotMinion::Tick(float DeltaTime)
 	AActor* Target = CurrentTarget.Get();
 	if (Target != nullptr)
 	{
+		const float TargetRadius = GetTargetSurfaceRadius2D(Target);
+		const float DistForChase = (TargetRadius > 0.f)
+			? FMath::Max(0.f, FVector::Dist2D(GetActorLocation(), Target->GetActorLocation()) - TargetRadius)
+			: FVector::Dist(GetActorLocation(), Target->GetActorLocation());
 		const bool bStillValid = IsValid(Target) && TPSAOSTeamUtils::IsActorAlive(Target) &&
-			FVector::Dist(GetActorLocation(), Target->GetActorLocation()) <= ChaseRange;
+			TPSAOSTeamUtils::AreEnemies(this, Target) &&
+			DistForChase <= ChaseRange;
 
 		if (const AProductionCore* Core = Cast<AProductionCore>(Target))
 		{
@@ -403,17 +663,30 @@ void ARobotMinion::Tick(float DeltaTime)
 		}
 	}
 
-	if (Target == nullptr)
+	TargetScanTimer -= DeltaTime;
+	if (Target == nullptr && TargetScanTimer <= 0.f)
 	{
 		Target = AcquireBestTarget();
 		CurrentTarget = Target;
+		TargetScanTimer = FMath::FRandRange(0.22f, 0.30f);
 	}
 
 	if (Target != nullptr)
 	{
-		const float DistToTarget = FVector::Dist(GetActorLocation(), Target->GetActorLocation());
-		if (DistToTarget <= AttackRange)
+		const float TargetRadius = GetTargetSurfaceRadius2D(Target);
+		float EffectiveRange = AttackRange + TargetRadius;
+		if (const ATurretActor* EnemyTurret = Cast<ATurretActor>(Target))
 		{
+			// Always step inside turret's AttackRange so its out-of-range shield never blocks minion damage
+			EffectiveRange = FMath::Min(EffectiveRange, FMath::Max(250.f, EnemyTurret->AttackRange - 120.f));
+		}
+
+		const float DistToTarget = (TargetRadius > 0.f)
+			? FVector::Dist2D(GetActorLocation(), Target->GetActorLocation())
+			: FVector::Dist(GetActorLocation(), Target->GetActorLocation());
+		if (DistToTarget <= EffectiveRange)
+		{
+			bHasNavMoveGoal = false;
 			if (AAIController* AICon = Cast<AAIController>(GetController()))
 			{
 				AICon->StopMovement();
@@ -433,7 +706,7 @@ void ARobotMinion::Tick(float DeltaTime)
 		}
 		else
 		{
-			MoveTowardsLocation(Target->GetActorLocation());
+			MoveTowardsLocation(Target->GetActorLocation(), 0.40f);
 		}
 		return;
 	}
@@ -445,10 +718,11 @@ void ARobotMinion::Tick(float DeltaTime)
 		if (FVector::Dist2D(GetActorLocation(), Waypoint) <= 320.f)
 		{
 			CurrentWaypointIndex++;
+			bHasNavMoveGoal = false;
 		}
 		else
 		{
-			MoveTowardsLocation(Waypoint);
+			MoveTowardsLocation(Waypoint, 0.95f);
 		}
 	}
 }
@@ -474,7 +748,7 @@ AActor* ARobotMinion::AcquireBestTarget() const
 		}
 	}
 
-	// Priority 1: Enemy Minions (ignore Neutral)
+	// Priority 1: Enemy Minions & Enemy Allied Lane-Pushing Boss (ignore Neutral)
 	AActor* BestMinion = nullptr;
 	float BestMinionDistSq = DetectSq;
 	for (TActorIterator<ARobotMinion> It(GetWorld()); It; ++It)
@@ -488,6 +762,20 @@ AActor* ARobotMinion::AcquireBestTarget() const
 			{
 				BestMinionDistSq = DistSq;
 				BestMinion = Other;
+			}
+		}
+	}
+	for (TActorIterator<ACentralBoss> It(GetWorld()); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss != nullptr && Boss->IsAlliedLanePush() &&
+			TPSAOSTeamUtils::IsActorAlive(Boss) && TPSAOSTeamUtils::AreEnemies(this, Boss))
+		{
+			const float DistSq = FVector::DistSquared2D(MyLoc, Boss->GetActorLocation());
+			if (DistSq < BestMinionDistSq)
+			{
+				BestMinionDistSq = DistSq;
+				BestMinion = Boss;
 			}
 		}
 	}
@@ -517,7 +805,7 @@ AActor* ARobotMinion::AcquireBestTarget() const
 		return BestPlayer;
 	}
 
-	// Priority 3: Enemy Turrets & Vulnerable Enemy Cores
+	// Priority 3: Enemy Turrets & Vulnerable Enemy Cores (use surface distance so large turret bases are detected reliably)
 	AActor* BestStruct = nullptr;
 	float BestStructDistSq = DetectSq;
 	for (TActorIterator<ATurretActor> It(GetWorld()); It; ++It)
@@ -525,7 +813,8 @@ AActor* ARobotMinion::AcquireBestTarget() const
 		ATurretActor* Turret = *It;
 		if (Turret != nullptr && !Turret->IsDestroyed() && TPSAOSTeamUtils::AreEnemies(this, Turret))
 		{
-			const float DistSq = FVector::DistSquared(MyLoc, Turret->GetActorLocation());
+			const float SurfaceDist = FMath::Max(0.f, FVector::Dist2D(MyLoc, Turret->GetActorLocation()) - GetTargetSurfaceRadius2D(Turret));
+			const float DistSq = FMath::Square(SurfaceDist);
 			if (DistSq < BestStructDistSq)
 			{
 				BestStructDistSq = DistSq;
@@ -538,7 +827,8 @@ AActor* ARobotMinion::AcquireBestTarget() const
 		AProductionCore* Core = *It;
 		if (Core != nullptr && !Core->IsDestroyed() && !Core->IsImmune() && TPSAOSTeamUtils::AreEnemies(this, Core))
 		{
-			const float DistSq = FVector::DistSquared(MyLoc, Core->GetActorLocation());
+			const float SurfaceDist = FMath::Max(0.f, FVector::Dist2D(MyLoc, Core->GetActorLocation()) - GetTargetSurfaceRadius2D(Core));
+			const float DistSq = FMath::Square(SurfaceDist);
 			if (DistSq < BestStructDistSq)
 			{
 				BestStructDistSq = DistSq;
@@ -550,14 +840,52 @@ AActor* ARobotMinion::AcquireBestTarget() const
 	return BestStruct;
 }
 
-void ARobotMinion::MoveTowardsLocation(const FVector& Dest)
+void ARobotMinion::MoveTowardsLocation(const FVector& Dest, float RepathInterval)
 {
+	UWorld* World = GetWorld();
 	bool bMovedByNav = false;
+
 	if (AAIController* AICon = Cast<AAIController>(GetController()))
 	{
-		const EPathFollowingRequestResult::Type Result = AICon->MoveToLocation(Dest, 100.f);
-		bMovedByNav = (Result != EPathFollowingRequestResult::Failed);
+		const float Now = (World != nullptr) ? World->GetTimeSeconds() : 0.f;
+		const UPathFollowingComponent* PFC = AICon->GetPathFollowingComponent();
+		const bool bIsMoving = (PFC != nullptr && PFC->GetStatus() == EPathFollowingStatus::Moving);
+
+		if (bHasNavMoveGoal && bIsMoving)
+		{
+			const bool bDestMoved = FVector::DistSquared2D(LastNavDest, Dest) > FMath::Square(130.f);
+			if (!bDestMoved || Now < NextRepathTime)
+			{
+				return;
+			}
+		}
+		else if (bHasNavMoveGoal && !bIsMoving && Now < NextRepathTime)
+		{
+			bMovedByNav = false;
+		}
+		else
+		{
+			FVector NavDest = Dest;
+			if (World != nullptr)
+			{
+				if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+				{
+					FNavLocation Projected;
+					if (NavSys->ProjectPointToNavigation(Dest, Projected, FVector(350.f, 350.f, 250.f)))
+					{
+						NavDest = Projected.Location;
+					}
+				}
+			}
+
+			const EPathFollowingRequestResult::Type Result = AICon->MoveToLocation(NavDest, 100.f, true, true, false, true);
+			LastNavDest = Dest;
+			NextRepathTime = Now + FMath::Max(0.20f, RepathInterval);
+			bHasNavMoveGoal = (Result != EPathFollowingRequestResult::Failed);
+			bMovedByNav = bHasNavMoveGoal;
+		}
 	}
+
 	if (!bMovedByNav)
 	{
 		const FVector Dir = (Dest - GetActorLocation()).GetSafeNormal2D();
@@ -580,7 +908,15 @@ void ARobotMinion::PerformAttack(AActor* Target)
 
 	FDamageEvent DmgEvent;
 	Target->TakeDamage(FinalDamage, DmgEvent, GetController(), this);
-	Multicast_OnAttackVisual(Target->GetActorLocation());
+
+	FVector VisualTargetLoc = Target->GetActorLocation();
+	if (Target->IsA<ATurretActor>() || Target->IsA<AProductionCore>())
+	{
+		FVector Origin, Extent;
+		Target->GetActorBounds(true, Origin, Extent);
+		VisualTargetLoc = Origin;
+	}
+	Multicast_OnAttackVisual(VisualTargetLoc);
 }
 
 void ARobotMinion::Multicast_OnAttackVisual_Implementation(FVector_NetQuantize TargetLoc)
@@ -595,20 +931,66 @@ void ARobotMinion::Multicast_OnAttackVisual_Implementation(FVector_NetQuantize T
 		UAnimSequence* AttackAnim = (MinionType == EMinionType::MeleeInfantry) ? MeleeAttackAnim : RangedAttackAnim;
 		if (AttackAnim != nullptr)
 		{
-			SkMeshComp->PlayAnimation(AttackAnim, false);
-			SkMeshComp->SetPlayRate((MinionType == EMinionType::Siege) ? 1.1f : 1.4f);
+			const float PlayRate = (MinionType == EMinionType::Siege) ? 1.1f : 1.4f;
+			// Explicitly rewind to 0.0s so repeated stationary attacks replay the animation every hit
+			SkMeshComp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+			SkMeshComp->SetAnimation(AttackAnim);
+			SkMeshComp->SetPosition(0.0f, false);
+			SkMeshComp->SetPlayRate(PlayRate);
+			SkMeshComp->Play(false);
 			bPlayingWalkAnim = false;
-			AttackAnimLockUntil = GetWorld()->GetTimeSeconds() + 0.65f;
+			bPlayingAttackAnim = true;
+			const float AnimDur = (AttackAnim->GetPlayLength() > 0.05f) ? (AttackAnim->GetPlayLength() / PlayRate) : 0.55f;
+			AttackAnimLockUntil = GetWorld()->GetTimeSeconds() + FMath::Min(AnimDur, FMath::Max(0.35f, AttackInterval * 0.85f));
 		}
 	}
 
-	// Visual energy beam for Ranged & Siege attacks
+	// Visual energy beam & spatial attack SFX for Minion attacks (replaces DrawDebugLine)
 	if (MinionType != EMinionType::MeleeInfantry)
 	{
 		const FVector MuzzleLoc = GetActorLocation() + FVector(0.f, 0.f, (MinionType == EMinionType::Siege) ? 150.f : 85.f) + GetActorForwardVector() * 55.f;
-		const FColor BeamColor = (Team == ETeamType::Blue) ? FColor(40, 180, 255) : FColor(255, 65, 45);
-		const float Thickness = (MinionType == EMinionType::Siege) ? 6.0f : 2.5f;
-		DrawDebugLine(GetWorld(), MuzzleLoc, FVector(TargetLoc), BeamColor, false, 0.14f, 0, Thickness);
+		const FVector EndLoc(TargetLoc);
+		const FLinearColor TeamBeamCol = (Team == ETeamType::Blue)
+			? FLinearColor(0.18f, 0.72f, 1.0f, 1.0f)
+			: FLinearColor(1.0f, 0.25f, 0.16f, 1.0f);
+		const FLinearColor CoreCol = (Team == ETeamType::Blue)
+			? FLinearColor(0.85f, 0.96f, 1.0f, 1.0f)
+			: FLinearColor(1.0f, 0.88f, 0.78f, 1.0f);
+
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (ABulletTracer* Beam = GetWorld()->SpawnActor<ABulletTracer>(ABulletTracer::StaticClass(), MuzzleLoc, FRotator::ZeroRotator, SpawnParams))
+		{
+			const bool bSiege = (MinionType == EMinionType::Siege);
+			Beam->InitTracer(
+				MuzzleLoc,
+				EndLoc,
+				TeamBeamCol,
+				CoreCol,
+				45000.f,
+				800.f,
+				bSiege ? 4.2f : 2.0f,
+				bSiege ? 52.f : 32.f,
+				bSiege ? 0.18f : 0.12f,
+				false,
+				bSiege
+			);
+		}
+
+		const bool bSiege = (MinionType == EMinionType::Siege);
+		if (bSiege)
+		{
+			TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/MuzzleFlash/MuzzleFlash/Niagara/NS_MuzzleFlash.NS_MuzzleFlash"), MuzzleLoc, (EndLoc - MuzzleLoc).Rotation(), FVector(0.95f));
+			TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/SniperGun/Rifle.Rifle"), MuzzleLoc, ETPSAudioRange::Weapon, 0.62f, 0.72f, 0.82f);
+		}
+		else
+		{
+			TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/MuzzleFlash/Demo/FPWeapon/Cue/FirstPersonTemplateWeaponFire02_Cue.FirstPersonTemplateWeaponFire02_Cue"), MuzzleLoc, ETPSAudioRange::Short, 0.42f, 1.25f, 1.42f);
+		}
+	}
+	else
+	{
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Fab/SoulCity/Sound/Cue/AmbientNonLooping/MetalPanel_ThinRattle_01_Cue.MetalPanel_ThinRattle_01_Cue"), GetActorLocation(), ETPSAudioRange::Short, 0.36f, 1.05f, 1.25f);
 	}
 }
 
@@ -618,6 +1000,13 @@ float ARobotMinion::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	if (!HasAuthority() || bIsDead || DamageAmount <= 0.f)
 	{
 		return 0.f;
+	}
+	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			return 0.f;
+		}
 	}
 	if (DamageCauser != nullptr && !TPSAOSTeamUtils::AreEnemies(this, DamageCauser))
 	{
@@ -637,6 +1026,14 @@ float ARobotMinion::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 
 	if (CurrentHP <= 0.f)
 	{
+		if (ATPS_Player* KillerPlayer = Cast<ATPS_Player>(EventInstigator ? EventInstigator->GetPawn() : DamageCauser))
+		{
+			FKillConfirmData Confirm;
+			Confirm.TargetType = EKillTargetType::Minion;
+			Confirm.VictimName = (MinionType == EMinionType::Siege) ? TEXT("SIEGE MINION") : TEXT("MINION");
+			Confirm.XPReward = XPReward;
+			KillerPlayer->Client_NotifyKillConfirmed(Confirm);
+		}
 		HandleDeath();
 	}
 
@@ -662,6 +1059,14 @@ void ARobotMinion::HandleDeath()
 	if (GetMesh() != nullptr)
 	{
 		GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	if (HeadHitboxSphere != nullptr)
+	{
+		HeadHitboxSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	if (BulletHitboxCapsule != nullptr)
+	{
+		BulletHitboxCapsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{

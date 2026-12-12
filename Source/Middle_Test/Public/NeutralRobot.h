@@ -37,6 +37,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Neutral|Config")
 	void SetRobotType(ENeutralRobotType NewType);
 
+	void ApplyDayNightScaling(float HPMultiplier, float AttackMultiplier);
+
 	UFUNCTION(BlueprintPure, Category = "Neutral")
 	ENeutralRobotType GetRobotType() const { return RobotType; }
 
@@ -63,7 +65,7 @@ public:
 	ENeutralRobotType RobotType = ENeutralRobotType::Overload;
 
 	/** Design doc 10.2 defaults */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Neutral|Stats")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Neutral|Stats")
 	float MaxHP = 300.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Neutral|Stats")
@@ -186,4 +188,8 @@ protected:
 	FTimerHandle RespawnTimerHandle;
 	FTimerHandle AttackAnimTimerHandle;
 	FTimerHandle DeathHideTimerHandle;
+
+	float BaseMaxHP = 300.f;
+	float BaseAttackDamage = 25.f;
+	bool bBaseStatsCached = false;
 };

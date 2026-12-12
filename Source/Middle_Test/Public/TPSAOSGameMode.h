@@ -47,17 +47,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
 	float MinionXPShareRadius = 2500.f; // 25m
 
+	/** Kill XP ~= 1 standard minion wave (3 Melee * 12 + 3 Ranged * 12 = 72 XP) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
-	int32 PlayerKillXP = 80;
+	int32 PlayerKillXP = 72;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
-	int32 PlayerAssistXP = 40;
+	int32 PlayerAssistXP = 36;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
 	int32 BossKillTeamXP = 100;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Boss")
 	float BossWaveBuffDuration = 60.f;
+
+	/** Number of friendly turrets that must be destroyed before that team's Core shield drops */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
+	int32 RequiredDestroyedTurretsForCore = 2;
 
 	/** If true and no ProductionCore exists in the level, spawns a ready-to-play test arena automatically */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|TestArena")

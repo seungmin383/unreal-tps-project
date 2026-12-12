@@ -36,6 +36,7 @@ enum class EPlayerMoveState : uint8
 {
 	Normal    UMETA(DisplayName = "Normal"),
 	Sprinting UMETA(DisplayName = "Sprinting"),
+	Crouching UMETA(DisplayName = "Crouching"),
 	Firing    UMETA(DisplayName = "Firing"),
 	Aiming    UMETA(DisplayName = "Aiming"),
 	Sliding   UMETA(DisplayName = "Sliding"),
@@ -214,4 +215,108 @@ struct FWeaponData
 		}
 		return Data;
 	}
+};
+
+UENUM(BlueprintType)
+enum class EKillTargetType : uint8
+{
+	Player          UMETA(DisplayName = "Player"),
+	Minion          UMETA(DisplayName = "Minion"),
+	NeutralOverload UMETA(DisplayName = "Overload Robot"),
+	NeutralBarrier  UMETA(DisplayName = "Barrier Robot"),
+	Turret          UMETA(DisplayName = "Turret"),
+	CentralBoss     UMETA(DisplayName = "Central Boss")
+};
+
+UENUM(BlueprintType)
+enum class EKillSourceType : uint8
+{
+	AssaultRifle UMETA(DisplayName = "AR"),
+	SniperRifle  UMETA(DisplayName = "SNIPER"),
+	Shotgun      UMETA(DisplayName = "SHOTGUN"),
+	Melee        UMETA(DisplayName = "KNIFE"),
+	Turret       UMETA(DisplayName = "TURRET"),
+	Boss         UMETA(DisplayName = "TITAN"),
+	Minion       UMETA(DisplayName = "MINION"),
+	Environment  UMETA(DisplayName = "ENV")
+};
+
+UENUM(BlueprintType)
+enum class ESpecialKillEvent : uint8
+{
+	None         UMETA(DisplayName = "None"),
+	FirstBlood   UMETA(DisplayName = "FIRST BLOOD"),
+	DoubleKill   UMETA(DisplayName = "DOUBLE KILL"),
+	TripleKill   UMETA(DisplayName = "TRIPLE KILL"),
+	QuadraKill   UMETA(DisplayName = "QUADRA KILL"),
+	KillingSpree UMETA(DisplayName = "KILLING SPREE"),
+	Rampage      UMETA(DisplayName = "RAMPAGE"),
+	Unstoppable  UMETA(DisplayName = "UNSTOPPABLE"),
+	Shutdown     UMETA(DisplayName = "SHUTDOWN")
+};
+
+USTRUCT(BlueprintType)
+struct FKillFeedEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	FString KillerName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	ETeamType KillerTeam = ETeamType::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	FString VictimName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	ETeamType VictimTeam = ETeamType::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	EKillSourceType WeaponSource = EKillSourceType::AssaultRifle;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	EKillTargetType TargetType = EKillTargetType::Player;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	bool bIsHeadshot = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	bool bIsShutdown = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillFeed")
+	int32 KillerPlayerId = -1;
+};
+
+USTRUCT(BlueprintType)
+struct FKillConfirmData
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	EKillTargetType TargetType = EKillTargetType::Player;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	EKillSourceType WeaponSource = EKillSourceType::AssaultRifle;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	FString VictimName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	int32 XPReward = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	bool bIsHeadshot = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	ESpecialKillEvent MultiKillEvent = ESpecialKillEvent::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	ESpecialKillEvent StreakEvent = ESpecialKillEvent::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	bool bIsFirstBlood = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
+	bool bIsShutdown = false;
 };

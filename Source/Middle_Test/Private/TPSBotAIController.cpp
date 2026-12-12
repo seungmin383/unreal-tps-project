@@ -1,6 +1,8 @@
 #include "TPSBotAIController.h"
 
+#include "CentralBoss.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
 #include "PlayerCombatComp.h"
 #include "PlayerStatComp.h"
 #include "ProductionCore.h"
@@ -30,7 +32,16 @@ void ATPSBotAIController::OnPossess(APawn* InPawn)
 		{
 			PS->SetTeam(BotTeam);
 		}
+		if (UCharacterMovementComponent* MoveComp = BotPawn->GetCharacterMovement())
+		{
+			MoveComp->bUseRVOAvoidance = true;
+			MoveComp->AvoidanceConsiderationRadius = 190.f;
+			MoveComp->AvoidanceWeight = 0.55f;
+			MoveComp->bRequestedMoveUseAcceleration = true;
+		}
 	}
+	ClearNavMoveState();
+	bStuckCheckInitialized = false;
 }
 
 void ATPSBotAIController::InitBotProfile(ETeamType InTeam, int32 InLaneIndex, const FString& InBotName)
@@ -106,6 +117,8 @@ void ATPSBotAIController::Tick(float DeltaTime)
 	{
 		CurrentTarget = nullptr;
 		CurrentWaypointIndex = 0;
+		ClearNavMoveState();
+		bStuckCheckInitialized = false;
 		StopMovement();
 		return;
 	}
@@ -129,6 +142,7 @@ void ATPSBotAIController::Tick(float DeltaTime)
 		{
 			BehaviorState = EBotBehaviorState::PushLane;
 			CurrentWaypointIndex = 0;
+			ClearNavMoveState();
 		}
 		else
 		{
@@ -136,17 +150,19 @@ void ATPSBotAIController::Tick(float DeltaTime)
 			const FVector ToHome = HomeCoreLoc - BotPawn->GetActorLocation();
 			if (ToHome.Size2D() > 350.f)
 			{
-				const EPathFollowingRequestResult::Type MoveRes = MoveToLocation(HomeCoreLoc, 250.f, true, true, false, true);
+				const bool bMovedByNav = RequestNavMove(HomeCoreLoc, 250.f, 0.85f, 200.f);
 				const FVector VelDir = BotPawn->GetVelocity().GetSafeNormal2D();
 				const FVector FaceDir = !VelDir.IsNearlyZero() ? VelDir : ToHome.GetSafeNormal2D();
 				SetControlRotation(FMath::RInterpTo(GetControlRotation(), FaceDir.Rotation(), DeltaTime, 6.f));
-				if (MoveRes == EPathFollowingRequestResult::Failed)
+				if (!bMovedByNav)
 				{
 					BotPawn->AddMovementInput(ToHome.GetSafeNormal2D(), 1.f);
 				}
+				UpdateStuckRecovery(BotPawn, DeltaTime);
 			}
 			else
 			{
+				ClearNavMoveState();
 				StopMovement();
 			}
 			return;
@@ -156,6 +172,7 @@ void ATPSBotAIController::Tick(float DeltaTime)
 	{
 		BehaviorState = EBotBehaviorState::Retreat;
 		CurrentTarget = nullptr;
+		ClearNavMoveState();
 		return;
 	}
 
@@ -190,13 +207,33 @@ void ATPSBotAIController::Tick(float DeltaTime)
 	// 3. Engage target or push lane
 	if (Target != nullptr)
 	{
-		StopMovement();
 		BehaviorState = EBotBehaviorState::Engage;
 		const FVector BotLoc = BotPawn->GetActorLocation();
 		const FVector TargetLoc = Target->GetActorLocation() + FVector(0.f, 0.f, 30.f);
 		const FVector ToTarget = TargetLoc - BotLoc;
 		const float Dist2D = ToTarget.Size2D();
 		const FVector FlatDir = ToTarget.GetSafeNormal2D();
+
+		const bool bHasLOS = HasLineOfSightToTarget(BotPawn, Target);
+		if (!bHasLOS)
+		{
+			// Navigate cleanly around cover obstacles using baked NavMesh until LOS is regained
+			const bool bMovedByNav = RequestNavMove(Target->GetActorLocation(), 200.f, 0.38f, 150.f);
+			const FVector VelDir = BotPawn->GetVelocity().GetSafeNormal2D();
+			const FVector FaceDir = !VelDir.IsNearlyZero() ? VelDir : FlatDir;
+			SetControlRotation(FMath::RInterpTo(GetControlRotation(), FaceDir.Rotation(), DeltaTime, 8.f));
+			if (!bMovedByNav)
+			{
+				BotPawn->AddMovementInput(FlatDir, 1.f);
+			}
+			UpdateStuckRecovery(BotPawn, DeltaTime);
+			return;
+		}
+
+		// Clear LOS: stop pathfollowing and engage with cover-aware strafing
+		ClearNavMoveState();
+		StopMovement();
+		bStuckCheckInitialized = false;
 
 		// Smoothly aim toward target
 		const FRotator DesiredRot = ToTarget.Rotation();
@@ -220,10 +257,25 @@ void ATPSBotAIController::Tick(float DeltaTime)
 		{
 			MoveDir -= FlatDir * 0.7f;
 		}
-		BotPawn->AddMovementInput(MoveDir.GetSafeNormal2D(), 1.f);
+		FVector NormMove = MoveDir.GetSafeNormal2D();
+		if (!NormMove.IsNearlyZero())
+		{
+			// Avoid grinding into nearby barriers/walls while strafing
+			FCollisionQueryParams WallParams;
+			WallParams.AddIgnoredActor(BotPawn);
+			FHitResult WallHit;
+			const FVector ProbeStart = BotLoc + FVector(0.f, 0.f, 35.f);
+			if (GetWorld()->LineTraceSingleByChannel(WallHit, ProbeStart, ProbeStart + NormMove * 115.f, ECC_WorldStatic, WallParams))
+			{
+				StrafeDir = -StrafeDir;
+				StrafeSwitchTimer = FMath::FRandRange(0.9f, 1.8f);
+				NormMove = (RightDir * StrafeDir).GetSafeNormal2D();
+			}
+			BotPawn->AddMovementInput(NormMove, 1.f);
+		}
 
-		// Fire weapon if line of sight is clear
-		if (BotPawn->playerCombatComponent != nullptr && HasLineOfSightToTarget(BotPawn, Target))
+		// Fire weapon while LOS is clear
+		if (BotPawn->playerCombatComponent != nullptr)
 		{
 			const FVector EyeLoc = BotLoc + FVector(0.f, 0.f, 65.f);
 			const FVector RawAimDir = (TargetLoc - EyeLoc).GetSafeNormal();
@@ -244,18 +296,20 @@ void ATPSBotAIController::Tick(float DeltaTime)
 			if (CurrentWaypointIndex + 1 < LaneWaypoints.Num())
 			{
 				CurrentWaypointIndex++;
+				ClearNavMoveState();
 			}
 		}
 		else
 		{
-			const EPathFollowingRequestResult::Type MoveRes = MoveToLocation(WP, 200.f, true, true, false, true);
+			const bool bMovedByNav = RequestNavMove(WP, 200.f, 0.90f, 180.f);
 			const FVector VelDir = BotPawn->GetVelocity().GetSafeNormal2D();
 			const FVector FaceDir = !VelDir.IsNearlyZero() ? VelDir : ToWP.GetSafeNormal2D();
 			SetControlRotation(FMath::RInterpTo(GetControlRotation(), FaceDir.Rotation(), DeltaTime, 6.f));
-			if (MoveRes == EPathFollowingRequestResult::Failed)
+			if (!bMovedByNav)
 			{
 				BotPawn->AddMovementInput(ToWP.GetSafeNormal2D(), 1.f);
 			}
+			UpdateStuckRecovery(BotPawn, DeltaTime);
 		}
 	}
 }
@@ -292,7 +346,7 @@ AActor* ATPSBotAIController::FindBestEnemyTarget(const ATPS_Player* BotPawn) con
 		return BestPlayer;
 	}
 
-	// Priority 2: Closest enemy minion
+	// Priority 2: Closest enemy minion or allied lane-pushing boss
 	AActor* BestMinion = nullptr;
 	float BestMinionDistSq = SightSq;
 	for (TActorIterator<ARobotMinion> It(GetWorld()); It; ++It)
@@ -305,6 +359,20 @@ AActor* ATPSBotAIController::FindBestEnemyTarget(const ATPS_Player* BotPawn) con
 			{
 				BestMinionDistSq = D2;
 				BestMinion = Minion;
+			}
+		}
+	}
+	for (TActorIterator<ACentralBoss> It(GetWorld()); It; ++It)
+	{
+		ACentralBoss* Boss = *It;
+		if (Boss != nullptr && Boss->IsAlliedLanePush() &&
+			TPSAOSTeamUtils::IsActorAlive(Boss) && TPSAOSTeamUtils::AreEnemies(BotPawn, Boss))
+		{
+			const float D2 = FVector::DistSquared2D(MyLoc, Boss->GetActorLocation());
+			if (D2 < BestMinionDistSq)
+			{
+				BestMinionDistSq = D2;
+				BestMinion = Boss;
 			}
 		}
 	}
@@ -394,5 +462,87 @@ void ATPSBotAIController::UpdateTraitAutoSelection(ATPS_Player* BotPawn)
 	if (BotPawn->playerStatComponent->GetPendingTraitPoints() > 0)
 	{
 		BotPawn->playerStatComponent->SelectTrait(ETraitType::Firepower);
+	}
+}
+
+void ATPSBotAIController::ClearNavMoveState()
+{
+	bHasActiveMoveGoal = false;
+	NextRepathTime = 0.f;
+}
+
+bool ATPSBotAIController::RequestNavMove(const FVector& RawDest, float AcceptanceRadius, float RepathInterval, float GoalShiftThreshold)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return false;
+	}
+
+	const float Now = World->GetTimeSeconds();
+	const UPathFollowingComponent* PFC = GetPathFollowingComponent();
+	const bool bIsMoving = (PFC != nullptr && PFC->GetStatus() == EPathFollowingStatus::Moving);
+
+	if (bHasActiveMoveGoal && bIsMoving)
+	{
+		const bool bGoalShifted = FVector::DistSquared2D(LastMoveGoal, RawDest) > FMath::Square(GoalShiftThreshold);
+		if (!bGoalShifted || Now < NextRepathTime)
+		{
+			return true;
+		}
+	}
+	else if (bHasActiveMoveGoal && !bIsMoving && Now < NextRepathTime)
+	{
+		// Brief cooldown before retrying a failed/completed path request
+		return false;
+	}
+
+	FVector NavGoal = RawDest;
+	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+	{
+		FNavLocation Projected;
+		if (NavSys->ProjectPointToNavigation(RawDest, Projected, FVector(350.f, 350.f, 250.f)))
+		{
+			NavGoal = Projected.Location;
+		}
+	}
+
+	const EPathFollowingRequestResult::Type MoveRes = MoveToLocation(NavGoal, AcceptanceRadius, true, true, false, true);
+	LastMoveGoal = RawDest;
+	NextRepathTime = Now + FMath::Max(0.15f, RepathInterval);
+	bHasActiveMoveGoal = (MoveRes != EPathFollowingRequestResult::Failed);
+	return bHasActiveMoveGoal;
+}
+
+void ATPSBotAIController::UpdateStuckRecovery(ATPS_Player* BotPawn, float DeltaTime)
+{
+	if (BotPawn == nullptr)
+	{
+		return;
+	}
+
+	const FVector CurLoc = BotPawn->GetActorLocation();
+	if (!bStuckCheckInitialized)
+	{
+		StuckCheckLoc = CurLoc;
+		StuckCheckTimer = 0.f;
+		bStuckCheckInitialized = true;
+		return;
+	}
+
+	StuckCheckTimer += DeltaTime;
+	if (StuckCheckTimer >= 1.1f)
+	{
+		if (FVector::Dist2D(CurLoc, StuckCheckLoc) < 45.f)
+		{
+			// Stuck on an obstacle corner: clear cached path and apply a brief lateral nudge
+			ClearNavMoveState();
+			StopMovement();
+			StrafeDir = -StrafeDir;
+			const FVector SideNudge = BotPawn->GetActorRightVector() * StrafeDir;
+			BotPawn->AddMovementInput(SideNudge.GetSafeNormal2D(), 1.f);
+		}
+		StuckCheckLoc = CurLoc;
+		StuckCheckTimer = 0.f;
 	}
 }

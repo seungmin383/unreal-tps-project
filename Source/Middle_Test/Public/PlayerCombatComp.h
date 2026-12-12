@@ -10,6 +10,7 @@ class UCameraComponent;
 class UParticleSystem;
 class UPlayerMovementComp;
 class UPlayerStatComp;
+class USkeletalMeshComponent;
 class UStaticMeshComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnWeaponSwitched, int32, SlotIndex, const FWeaponData&, WeaponData);
@@ -41,6 +42,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Effects")
 	UParticleSystem* ImpactEffect = nullptr;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Effects")
+	bool bEnableBulletTracers = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Effects")
+	FName MuzzleSocketName = FName(TEXT("Muzzle"));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Effects")
+	FLinearColor RifleTracerColor = FLinearColor(1.0f, 0.58f, 0.18f, 1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Effects")
+	FLinearColor SniperTracerColor = FLinearColor(0.32f, 0.85f, 1.0f, 1.0f);
+
 	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
 	FOnWeaponSwitched OnWeaponSwitched;
 
@@ -55,6 +68,8 @@ public:
 
 public:
 	void InitCombatReferences(UCameraComponent* InCamera, UStaticMeshComponent* InWeaponMesh);
+	void InitExtraWeaponMeshes(USkeletalMeshComponent* InAssaultRifleMesh, UStaticMeshComponent* InKnifeMesh);
+	void RefreshActiveWeaponMeshVisibility() { ApplyActiveWeaponMesh(); }
 
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void StartFire();
@@ -111,13 +126,15 @@ protected:
 	void Server_SwitchWeaponSlot(int32 NewSlotIndex);
 
 	UFUNCTION(NetMulticast, Unreliable)
-	void Multicast_PlayFireVisuals(FVector_NetQuantize HitLocation, bool bDidHit);
+	void Multicast_PlayFireVisuals(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType);
 
 	UFUNCTION(Client, Unreliable)
 	void Client_NotifyHitMarker(float DamageDealt, bool bIsHeadshot);
 
 	void ExecuteHitscanFire(const FWeaponData& Weapon, const FVector& Start, const FVector& Dir);
 	void ExecuteMeleeAttack(const FWeaponData& Weapon, const FVector& Start, const FVector& Dir);
+	FVector GetMuzzleWorldLocation() const;
+	void SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponType WeaponType) const;
 	float ComputeFalloffDamage(const FWeaponData& Weapon, float Distance, float RawDamage) const;
 	void FinishReload();
 	void ApplyActiveWeaponMesh();
@@ -161,4 +178,10 @@ protected:
 
 	UPROPERTY()
 	UPlayerMovementComp* OwnerMoveComp = nullptr;
+
+	UPROPERTY(Transient)
+	USkeletalMeshComponent* OwnerAssaultRifleMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UStaticMeshComponent* OwnerKnifeMesh = nullptr;
 };

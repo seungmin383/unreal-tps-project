@@ -1,0 +1,362 @@
+[
+  {
+    "verts": 124,
+    "tris": 228,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      250.0,
+      66.0,
+      110.0
+    ],
+    "target_cm": [
+      250,
+      65,
+      110
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_ConcreteBarrier_A",
+    "subfolder": "Covers",
+    "budget_tris": "500~1200",
+    "raw_path": "ArtSource/Sector09/Raw/SM_ConcreteBarrier_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_ConcreteBarrier_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_ConcreteBarrier_A.fbx"
+  },
+  {
+    "verts": 544,
+    "tris": 892,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      606.0,
+      244.0,
+      259.0
+    ],
+    "target_cm": [
+      606,
+      244,
+      259
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_Container_Closed_A",
+    "subfolder": "Containers",
+    "budget_tris": "2000~4000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_Container_Closed_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_Container_Closed_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_Container_Closed_A.fbx"
+  },
+  {
+    "verts": 504,
+    "tris": 876,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 2,
+    "actual_cm": [
+      402.0,
+      36.0,
+      401.1
+    ],
+    "target_cm": [
+      400,
+      30,
+      400
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_ConcreteWall_Broken_A",
+    "subfolder": "Architecture",
+    "budget_tris": "1500~3000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_ConcreteWall_Broken_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_ConcreteWall_Broken_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_ConcreteWall_Broken_A.fbx"
+  },
+  {
+    "verts": 552,
+    "tris": 988,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 2,
+    "actual_cm": [
+      458.0,
+      184.0,
+      154.8
+    ],
+    "target_cm": [
+      450,
+      180,
+      150
+    ],
+    "min_z_cm": -1.0,
+    "model_id": "SM_Vehicle_Sedan_Wreck_A",
+    "subfolder": "Vehicles",
+    "budget_tris": "4000~8000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_Vehicle_Sedan_Wreck_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_Vehicle_Sedan_Wreck_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_Vehicle_Sedan_Wreck_A.fbx"
+  },
+  {
+    "verts": 196,
+    "tris": 352,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      120.0,
+      101.0,
+      100.0
+    ],
+    "target_cm": [
+      120,
+      100,
+      100
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_CargoCrate_A",
+    "subfolder": "Props",
+    "budget_tris": "800~2000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_CargoCrate_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_CargoCrate_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_CargoCrate_A.fbx"
+  },
+  {
+    "verts": 280,
+    "tris": 512,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      600.0,
+      400.0,
+      25.0
+    ],
+    "target_cm": [
+      600,
+      400,
+      25
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_Platform_Deck_A",
+    "subfolder": "Architecture",
+    "budget_tris": "1000~2500",
+    "raw_path": "ArtSource/Sector09/Raw/SM_Platform_Deck_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_Platform_Deck_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_Platform_Deck_A.fbx"
+  },
+  {
+    "verts": 288,
+    "tris": 464,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 4,
+    "actual_cm": [
+      600.0,
+      400.0,
+      325.0
+    ],
+    "target_cm": [
+      600,
+      400,
+      325
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_Platform_Support_A",
+    "subfolder": "Architecture",
+    "budget_tris": "1500~3500",
+    "raw_path": "ArtSource/Sector09/Raw/SM_Platform_Support_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_Platform_Support_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_Platform_Support_A.fbx"
+  },
+  {
+    "verts": 512,
+    "tris": 896,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      180.0,
+      516.1,
+      463.5
+    ],
+    "target_cm": [
+      180,
+      500,
+      350
+    ],
+    "min_z_cm": -15.47,
+    "model_id": "SM_IndustrialStairs_A",
+    "subfolder": "Architecture",
+    "budget_tris": "1200~2800",
+    "raw_path": "ArtSource/Sector09/Raw/SM_IndustrialStairs_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_IndustrialStairs_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_IndustrialStairs_A.fbx"
+  },
+  {
+    "verts": 88,
+    "tris": 140,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      204.0,
+      10.0,
+      110.0
+    ],
+    "target_cm": [
+      200,
+      10,
+      110
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_IndustrialRailing_A",
+    "subfolder": "Architecture",
+    "budget_tris": "500~1200",
+    "raw_path": "ArtSource/Sector09/Raw/SM_IndustrialRailing_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_IndustrialRailing_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_IndustrialRailing_A.fbx"
+  },
+  {
+    "verts": 312,
+    "tris": 564,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      400.0,
+      400.0,
+      26.5
+    ],
+    "target_cm": [
+      400,
+      400,
+      25
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_RobotChargingPad_A",
+    "subfolder": "Industrial",
+    "budget_tris": "2000~4000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_RobotChargingPad_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_RobotChargingPad_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_RobotChargingPad_A.fbx"
+  },
+  {
+    "verts": 440,
+    "tris": 768,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 3,
+    "actual_cm": [
+      450.0,
+      186.4,
+      450.0
+    ],
+    "target_cm": [
+      450,
+      180,
+      450
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_RobotMaintenanceGantry_A",
+    "subfolder": "Industrial",
+    "budget_tris": "4000~9000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_RobotMaintenanceGantry_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_RobotMaintenanceGantry_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_RobotMaintenanceGantry_A.fbx"
+  },
+  {
+    "verts": 816,
+    "tris": 1488,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      300.0,
+      300.0,
+      450.0
+    ],
+    "target_cm": [
+      300,
+      300,
+      450
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_ReactorCoolingUnit_A",
+    "subfolder": "Industrial",
+    "budget_tris": "5000~10000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_ReactorCoolingUnit_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_ReactorCoolingUnit_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_ReactorCoolingUnit_A.fbx"
+  },
+  {
+    "verts": 208,
+    "tris": 376,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      400.0,
+      50.0,
+      240.0
+    ],
+    "target_cm": [
+      400,
+      50,
+      240
+    ],
+    "min_z_cm": 0.0,
+    "model_id": "SM_BlastWall_A",
+    "subfolder": "Covers",
+    "budget_tris": "800~2000",
+    "raw_path": "ArtSource/Sector09/Raw/SM_BlastWall_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_BlastWall_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_BlastWall_A.fbx"
+  },
+  {
+    "verts": 228,
+    "tris": 412,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 0,
+    "actual_cm": [
+      101.5,
+      75.8,
+      40.9
+    ],
+    "target_cm": [
+      100,
+      80,
+      35
+    ],
+    "min_z_cm": -4.49,
+    "model_id": "SM_ConcreteRubble_A",
+    "subfolder": "Rubble",
+    "budget_tris": "500~1500",
+    "raw_path": "ArtSource/Sector09/Raw/SM_ConcreteRubble_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_ConcreteRubble_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_ConcreteRubble_A.fbx"
+  },
+  {
+    "verts": 232,
+    "tris": 436,
+    "materials": 2,
+    "uv_channels": 1,
+    "ucx_count": 1,
+    "actual_cm": [
+      61.0,
+      61.0,
+      89.7
+    ],
+    "target_cm": [
+      60,
+      60,
+      90
+    ],
+    "min_z_cm": 0.75,
+    "model_id": "SM_IndustrialBarrel_A",
+    "subfolder": "Props",
+    "budget_tris": "500~1200",
+    "raw_path": "ArtSource/Sector09/Raw/SM_IndustrialBarrel_A_Raw.fbx",
+    "blend_path": "ArtSource/Sector09/Blender/SM_IndustrialBarrel_A.blend",
+    "export_path": "ArtSource/Sector09/Export/SM_IndustrialBarrel_A.fbx"
+  }
+]

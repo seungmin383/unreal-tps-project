@@ -5,6 +5,7 @@
 #include "Animation/AnimSequence.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "PlayerStatComp.h"
+#include "TPSAOSFeel.h"
 #include "TPSAOSGameState.h"
 #include "TPS_Player.h"
 #include "Components/CapsuleComponent.h"
@@ -12,6 +13,7 @@
 #include "Engine/DamageEvents.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerState.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -70,6 +72,8 @@ ANeutralRobot::ANeutralRobot()
 		GetMesh()->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
 		GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		GetMesh()->SetRenderCustomDepth(true);
+		GetMesh()->SetCustomDepthStencilValue(3);
 		if (OverloadMesh != nullptr)
 		{
 			GetMesh()->SetSkeletalMesh(OverloadMesh);
@@ -102,6 +106,7 @@ void ANeutralRobot::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ANeutralRobot, RobotType);
+	DOREPLIFETIME(ANeutralRobot, MaxHP);
 	DOREPLIFETIME(ANeutralRobot, CurrentHP);
 	DOREPLIFETIME(ANeutralRobot, bIsDead);
 	DOREPLIFETIME(ANeutralRobot, bIsWalking);
@@ -115,11 +120,49 @@ void ANeutralRobot::BeginPlay()
 
 	if (HasAuthority())
 	{
+		BaseMaxHP = MaxHP;
+		BaseAttackDamage = AttackDamage;
+		bBaseStatsCached = true;
 		CurrentHP = MaxHP;
 		bIsDead = false;
+		if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+		{
+			ApplyDayNightScaling(GS->GetMonsterHPMultiplier(), GS->GetMonsterAttackMultiplier());
+		}
 	}
 
 	ApplyRobotVisuals();
+	UpdateStatusText();
+}
+
+void ANeutralRobot::ApplyDayNightScaling(float HPMultiplier, float AttackMultiplier)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (!bBaseStatsCached)
+	{
+		BaseMaxHP = MaxHP;
+		BaseAttackDamage = AttackDamage;
+		bBaseStatsCached = true;
+	}
+
+	const float ClampedHPMult = FMath::Max(1.f, HPMultiplier);
+	const float ClampedAtkMult = FMath::Max(1.f, AttackMultiplier);
+	const float OldMaxHP = FMath::Max(1.f, MaxHP);
+	const float HPRatio = bIsDead ? 0.f : FMath::Clamp(CurrentHP / OldMaxHP, 0.f, 1.f);
+
+	MaxHP = FMath::RoundToFloat(BaseMaxHP * ClampedHPMult);
+	AttackDamage = BaseAttackDamage * ClampedAtkMult;
+
+	if (!bIsDead)
+	{
+		CurrentHP = FMath::Clamp(HPRatio * MaxHP, 1.f, MaxHP);
+		OnHealthChanged.Broadcast(CurrentHP, MaxHP);
+	}
+
 	UpdateStatusText();
 }
 
@@ -142,6 +185,9 @@ void ANeutralRobot::ApplyRobotVisuals()
 	{
 		GetMesh()->SetSkeletalMesh(TargetMesh);
 	}
+	const int32 DesiredStencil = (RobotType == ENeutralRobotType::Barrier) ? 4 : 3;
+	GetMesh()->SetRenderCustomDepth(!bIsDead);
+	GetMesh()->SetCustomDepthStencilValue(DesiredStencil);
 
 	// Prefer AnimBlueprint with crossfade-blended state machine; fall back to SingleNode if not yet created
 	TSubclassOf<UAnimInstance> TargetAnimClass = (RobotType == ENeutralRobotType::Barrier) ? BarrierAnimBPClass : OverloadAnimBPClass;
@@ -251,6 +297,20 @@ void ANeutralRobot::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	if (USkeletalMeshComponent* SkMesh = GetMesh())
+	{
+		const bool bShowOutline = !bIsDead;
+		const int32 DesiredStencil = (RobotType == ENeutralRobotType::Barrier) ? 4 : 3;
+		if (SkMesh->bRenderCustomDepth != bShowOutline)
+		{
+			SkMesh->SetRenderCustomDepth(bShowOutline);
+		}
+		if (bShowOutline && SkMesh->CustomDepthStencilValue != DesiredStencil)
+		{
+			SkMesh->SetCustomDepthStencilValue(DesiredStencil);
+		}
+	}
+
 	if (!HasAuthority() || bIsDead || GetWorld() == nullptr)
 	{
 		return;
@@ -277,8 +337,20 @@ void ANeutralRobot::Tick(float DeltaTime)
 		}
 	}
 
-	// Aggro nearby human players
-	if (Target == nullptr)
+	// Aggro nearby human players (throttled ~4 Hz instead of every frame)
+	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		if (GS->IsMatchEndedOrCinematic())
+		{
+			if (AAIController* AICon = Cast<AAIController>(GetController()))
+			{
+				AICon->StopMovement();
+			}
+			return;
+		}
+	}
+	const float NowSec = GetWorld()->GetTimeSeconds();
+	if (Target == nullptr && FMath::Fmod(NowSec + static_cast<float>(GetUniqueID() % 5) * 0.05f, 0.25f) < DeltaTime)
 	{
 		const float AggroSq = FMath::Square(AggroRadius);
 		float BestDistSq = AggroSq;
@@ -330,10 +402,17 @@ void ANeutralRobot::Tick(float DeltaTime)
 				GetWorld()->GetTimerManager().ClearTimer(AttackAnimTimerHandle);
 			}
 			SetWalkingState(true);
-			bool bMovedByNav = false;
-			if (AAIController* AICon = Cast<AAIController>(GetController()))
+			bool bMovedByNav = true;
+			if (FMath::Fmod(NowSec, 0.35f) < DeltaTime)
 			{
-				bMovedByNav = (AICon->MoveToLocation(Target->GetActorLocation(), 80.f) != EPathFollowingRequestResult::Failed);
+				if (AAIController* AICon = Cast<AAIController>(GetController()))
+				{
+					bMovedByNav = (AICon->MoveToLocation(Target->GetActorLocation(), 80.f) != EPathFollowingRequestResult::Failed);
+				}
+				else
+				{
+					bMovedByNav = false;
+				}
 			}
 			if (!bMovedByNav)
 			{
@@ -352,9 +431,13 @@ void ANeutralRobot::ReturnHomeAndReset(float DeltaTime)
 	if (FVector::Dist2D(GetActorLocation(), HomeLocation) > 120.f)
 	{
 		SetWalkingState(true);
-		if (AAIController* AICon = Cast<AAIController>(GetController()))
+		const float NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+		if (FMath::Fmod(NowSec, 0.45f) < DeltaTime)
 		{
-			AICon->MoveToLocation(HomeLocation, 80.f);
+			if (AAIController* AICon = Cast<AAIController>(GetController()))
+			{
+				AICon->MoveToLocation(HomeLocation, 80.f);
+			}
 		}
 	}
 	else
@@ -421,12 +504,33 @@ float ANeutralRobot::TakeDamage(float DamageAmount, FDamageEvent const& DamageEv
 
 			if (GetWorld() != nullptr)
 			{
+				FKillConfirmData Confirm;
+				Confirm.TargetType = (RobotType == ENeutralRobotType::Overload)
+					? EKillTargetType::NeutralOverload
+					: EKillTargetType::NeutralBarrier;
+				Confirm.VictimName = (RobotType == ENeutralRobotType::Overload)
+					? TEXT("OVERLOAD ROBOT")
+					: TEXT("BARRIER ROBOT");
+				Confirm.XPReward = XPReward;
+				KillerPlayer->Client_NotifyKillConfirmed(Confirm);
+
 				if (ATPSAOSGameState* GS = GetWorld()->GetGameState<ATPSAOSGameState>())
 				{
 					const FString BuffMsg = (RobotType == ENeutralRobotType::Overload)
 						? TEXT("OVERLOAD ROBOT SLAIN! (+30% ATTACK SPEED)")
 						: TEXT("BARRIER ROBOT SLAIN! (+30% SHIELD)");
 					GS->Multicast_BroadcastAnnouncement(FText::FromString(BuffMsg));
+
+					FKillFeedEvent FeedEvt;
+					const APlayerState* KPS = KillerPlayer->GetPlayerState();
+					FeedEvt.KillerName = (KPS != nullptr && !KPS->GetPlayerName().IsEmpty()) ? KPS->GetPlayerName() : TEXT("PLAYER");
+					FeedEvt.KillerTeam = TPSAOSTeamUtils::GetActorTeam(KillerPlayer);
+					FeedEvt.KillerPlayerId = KPS ? KPS->GetPlayerId() : -1;
+					FeedEvt.VictimName = Confirm.VictimName;
+					FeedEvt.VictimTeam = ETeamType::None;
+					FeedEvt.TargetType = Confirm.TargetType;
+					FeedEvt.WeaponSource = EKillSourceType::AssaultRifle;
+					GS->Multicast_BroadcastKillFeed(FeedEvt);
 				}
 			}
 		}
@@ -450,8 +554,12 @@ void ANeutralRobot::RespawnCamp()
 	}
 
 	SetActorLocation(HomeLocation, false, nullptr, ETeleportType::TeleportPhysics);
-	CurrentHP = MaxHP;
 	bIsDead = false;
+	if (ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
+	{
+		ApplyDayNightScaling(GS->GetMonsterHPMultiplier(), GS->GetMonsterAttackMultiplier());
+	}
+	CurrentHP = MaxHP;
 	bIsWalking = false;
 	bIsPlayingAttackAnim = false;
 	CurrentTarget = nullptr;
@@ -492,6 +600,19 @@ void ANeutralRobot::Multicast_PlayAttackAnim_Implementation()
 
 	bIsPlayingAttackAnim = true;
 
+	// Role-specific Neutral Robot attack VFX & SFX (Overload = fiery/electric strike, Barrier = heavy kinetic slam)
+	const FVector StrikePos = GetActorLocation() + GetActorForwardVector() * 95.f + FVector(0.f, 0.f, 70.f);
+	if (RobotType == ENeutralRobotType::Overload)
+	{
+		TPSAOSFeel::SpawnCascade(GetWorld(), TEXT("/Game/Asset/StarterContent/Particles/P_Sparks.P_Sparks"), StrikePos, GetActorRotation(), FVector(1.25f));
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Fire_Sparks01.Fire_Sparks01"), StrikePos, ETPSAudioRange::Short, 0.85f, 0.90f, 1.05f);
+	}
+	else
+	{
+		TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), StrikePos, GetActorRotation(), FVector(1.35f));
+		TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Collapse01.Collapse01"), StrikePos, ETPSAudioRange::Short, 0.82f, 0.80f, 0.92f);
+	}
+
 	UAnimSequence* AtkAnim = GetAttackAnim();
 	// AnimBP plays Attack at 2.0x rate (~1.4s full punch+recovery); release flag at 1.15s so it blends back cleanly before next AttackInterval (1.8s)
 	const float Duration = 1.15f;
@@ -519,6 +640,10 @@ void ANeutralRobot::Multicast_PlayDeathAnim_Implementation()
 		GetWorld()->GetTimerManager().ClearTimer(AttackAnimTimerHandle);
 	}
 	bIsPlayingAttackAnim = false;
+
+	// Destruction explosion + buff-grant audio feedback
+	TPSAOSFeel::PlayRobotDestroyed(GetWorld(), GetActorLocation(), false);
+	TPSAOSFeel::PlaySound3D(GetWorld(), TEXT("/Game/Asset/StarterContent/Audio/Light02.Light02"), GetActorLocation(), ETPSAudioRange::Weapon, 0.90f, 1.25f, 1.35f);
 
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{

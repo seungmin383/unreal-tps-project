@@ -69,6 +69,12 @@ void UPlayerStatComp::BeginPlay()
 
 	if (GetOwner() != nullptr && GetOwner()->HasAuthority())
 	{
+		Level = 1;
+		CurrentXP = 0;
+		PendingTraitPoints = 0;
+		FirepowerStacks = 0;
+		MobilityStacks = 0;
+		SurvivalStacks = 0;
 		MaxHP = BaseMaxHP;
 		CurrentHP = MaxHP;
 		bIsDead = false;
@@ -153,8 +159,8 @@ void UPlayerStatComp::AddXP(int32 Amount)
 			Level++;
 			RecalculateMaxHP(true);
 
-			// Design doc: grant trait selection at Lv.3 and Lv.5
-			if (Level == 3 || Level == 5)
+			// Optional trait selection (disabled by default for simple stat-only leveling)
+			if (bEnableTraitSelection && (Level == 3 || Level == 5))
 			{
 				PendingTraitPoints++;
 				OnTraitPointsChanged.Broadcast(PendingTraitPoints);
@@ -282,13 +288,26 @@ TArray<AController*> UPlayerStatComp::GetAssistControllers(AController* KillerCo
 	return Result;
 }
 
+int32 UPlayerStatComp::GetCurrentLevelStartXP() const
+{
+	const int32 PrevIndex = FMath::Clamp(Level - 1, 0, FMath::Max(0, LevelXPThresholds.Num() - 1));
+	return LevelXPThresholds.IsValidIndex(PrevIndex) ? LevelXPThresholds[PrevIndex] : 0;
+}
+
 int32 UPlayerStatComp::GetNextLevelXP() const
 {
 	if (Level < MaxLevel && LevelXPThresholds.IsValidIndex(Level))
 	{
 		return LevelXPThresholds[Level];
 	}
-	return (LevelXPThresholds.Num() > 0) ? LevelXPThresholds.Last() : 700;
+	return (LevelXPThresholds.Num() > 0) ? LevelXPThresholds.Last() : 1680;
+}
+
+float UPlayerStatComp::GetAttackSpeedMultiplier() const
+{
+	const float LevelBonus = FMath::Max(0, Level - 1) * AttackSpeedBonusPerLevel;
+	const float BuffBonus = HasOverloadBuff() ? OverloadAttackSpeedBonus : 0.f;
+	return 1.0f + LevelBonus + BuffBonus;
 }
 
 float UPlayerStatComp::GetDamageMultiplier() const

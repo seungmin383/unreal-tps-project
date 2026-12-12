@@ -41,6 +41,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Speed")
 	float AimingSpeed = 450.f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Speed")
+	float CrouchSpeed = 320.f;
+
+	/** Crouch settings */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Crouch")
+	float CrouchCapsuleHalfHeight = 56.f;
+
 	/** Slide settings */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Slide")
 	float SlideInitialSpeed = 1300.f;
@@ -76,6 +83,9 @@ public:
 	void SetSprinting(bool bNewSprinting);
 
 	UFUNCTION(BlueprintCallable, Category = "Movement")
+	void SetCrouching(bool bNewCrouching);
+
+	UFUNCTION(BlueprintCallable, Category = "Movement")
 	void SetAiming(bool bNewAiming);
 
 	UFUNCTION(BlueprintCallable, Category = "Movement")
@@ -106,6 +116,9 @@ public:
 	bool IsSprinting() const { return CurrentMoveState == EPlayerMoveState::Sprinting; }
 
 	UFUNCTION(BlueprintPure, Category = "Movement")
+	bool IsCrouching() const;
+
+	UFUNCTION(BlueprintPure, Category = "Movement")
 	float GetEffectiveDashCooldown() const;
 
 	UFUNCTION(BlueprintPure, Category = "Movement")
@@ -117,6 +130,9 @@ public:
 protected:
 	UFUNCTION(Server, Reliable)
 	void Server_SetSprinting(bool bNewSprinting);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetCrouching(bool bNewCrouching);
 
 	UFUNCTION(Server, Reliable)
 	void Server_StartSlide(FVector SlideDirection);
@@ -143,6 +159,9 @@ protected:
 
 	UPROPERTY(Replicated)
 	bool bWantsSprint = false;
+
+	UPROPERTY(Replicated)
+	bool bWantsCrouch = false;
 
 	bool bIsAiming = false;
 	float LastFireTime = -10.f;
