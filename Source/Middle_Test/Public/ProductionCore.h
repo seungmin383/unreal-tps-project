@@ -58,6 +58,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Core")
 	bool IsDestroyed() const { return bIsDestroyed; }
 
+	UFUNCTION(BlueprintPure, Category = "Core|SupplyZone")
+	float GetSupplyZoneRadius() const { return FMath::Max(ShieldRadius, BaseHealRadius); }
+
+	UFUNCTION(BlueprintPure, Category = "Core|SupplyZone")
+	bool IsActorInSupplyZone(const AActor* Actor) const
+	{
+		if (Actor == nullptr || bIsDestroyed) return false;
+		return FVector::DistSquared2D(GetActorLocation(), Actor->GetActorLocation()) <= FMath::Square(GetSupplyZoneRadius());
+	}
+
 	UFUNCTION(BlueprintPure, Category = "Core|Cinematic")
 	FVector GetLastHitImpactPoint() const;
 

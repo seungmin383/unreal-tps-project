@@ -59,24 +59,26 @@ void UPlayerAnim::NativeUpdateAnimation(float DeltaSeconds)
 	LeanSpineRotation = FRotator(LeanAlpha * 16.f, 0.f, 0.f);
 	LeanHeadRotation = FRotator(LeanAlpha * 10.f, 0.f, 0.f);
 
-	// Unarmed / Combat Knife locomotion stance override so character does not hold an invisible rifle when wielding the knife
+	// Unarmed (Combat Knife) and Pistol (Secondary Sidearm Slot 1) locomotion stance overrides
+	// so character never holds an invisible rifle when wielding a pistol or knife!
 	const UWorld* World = GetWorld();
 	const float NowTime = World ? World->GetTimeSeconds() : 0.f;
 	const bool bHoldingKnife = (ActiveWeaponType == EWeaponType::Melee) && !bIsDead;
-	if (bHoldingKnife)
+	const bool bHoldingPistol = !bHoldingKnife && !bIsDead && (me->playerCombatComponent != nullptr) && (me->playerCombatComponent->GetActiveSlotIndex() == 1);
+
+	if (bHoldingKnife || bHoldingPistol)
 	{
-		// CRITICAL: Unarmed Walk/Jog/Attack AnimSequences contain Root Motion which would lock WASD/Sprint input!
+		// CRITICAL: AnimSequences contain Root Motion which would lock WASD/Sprint input if not ignored!
 		SetRootMotionMode(ERootMotionMode::IgnoreRootMotion);
 
-		if (NowTime >= MeleeSlashLockUntil)
+		if (!bHoldingKnife || NowTime >= MeleeSlashLockUntil)
 		{
 			const float Speed2D = me->GetVelocity().Size2D();
-			// Encode 0=Idle, 1=WalkFwd, 2=WalkBwd, 3=WalkLeft, 4=WalkRight, 5=JogFwd, 6=JogBwd, 7=JogLeft, 8=JogRight, 9=AirFall
-			// NormalSpeed is 650 cm/s and SprintSpeed is 1000 cm/s -> only use Jog when actually sprinting (or > 740 cm/s)
-			int32 DesiredState = 0;
+			// SubState: 0=Idle, 1=WalkFwd, 2=WalkBwd, 3=WalkLeft, 4=WalkRight, 5=JogFwd, 6=JogBwd, 7=JogLeft, 8=JogRight, 9=AirFall
+			int32 SubState = 0;
 			if (isAir)
 			{
-				DesiredState = 9; // Natural airborne pose without arm-swinging
+				SubState = 9;
 			}
 			else if (Speed2D > 35.f)
 			{
@@ -84,17 +86,20 @@ void UPlayerAnim::NativeUpdateAnimation(float DeltaSeconds)
 				const int32 Base = bJog ? 5 : 1;
 				if (FMath::Abs(Direction) > FMath::Abs(Speed) * 1.15f)
 				{
-					DesiredState = Base + ((Direction >= 0.f) ? 3 : 2); // Right : Left
+					SubState = Base + ((Direction >= 0.f) ? 3 : 2); // Right : Left
 				}
 				else
 				{
-					DesiredState = Base + ((Speed >= -10.f) ? 0 : 1); // Fwd : Bwd
+					SubState = Base + ((Speed >= -10.f) ? 0 : 1); // Fwd : Bwd
 				}
 			}
 
+			// Encode 0..9 = Knife/Unarmed, 10..19 = Pistol/Sidearm
+			const int32 DesiredState = bHoldingPistol ? (10 + SubState) : SubState;
+
 			if (DesiredState != ActiveMeleeLocomotionState || !IsAnyMontagePlaying())
 			{
-				static const TCHAR* AnimPaths[10] = {
+				static const TCHAR* KnifeAnimPaths[10] = {
 					TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle"),
 					TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd"),
 					TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Bwd.MF_Unarmed_Walk_Bwd"),
@@ -106,22 +111,35 @@ void UPlayerAnim::NativeUpdateAnimation(float DeltaSeconds)
 					TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Right.MF_Unarmed_Jog_Right"),
 					TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Fall_Loop.MM_Fall_Loop")
 				};
-				static TWeakObjectPtr<UAnimSequence> CachedAnims[10];
+				static const TCHAR* PistolAnimPaths[10] = {
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/MF_Pistol_Idle_ADS.MF_Pistol_Idle_ADS"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Walk/MF_Pistol_Walk_Fwd.MF_Pistol_Walk_Fwd"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Walk/MF_Pistol_Walk_Bwd.MF_Pistol_Walk_Bwd"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Walk/MF_Pistol_Walk_Left.MF_Pistol_Walk_Left"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Walk/MF_Pistol_Walk_Right.MF_Pistol_Walk_Right"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Jog/MF_Pistol_Jog_Fwd.MF_Pistol_Jog_Fwd"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Jog/MF_Pistol_Jog_Bwd.MF_Pistol_Jog_Bwd"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Jog/MF_Pistol_Jog_Left.MF_Pistol_Jog_Left"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Jog/MF_Pistol_Jog_Right.MF_Pistol_Jog_Right"),
+					TEXT("/Game/Characters/Mannequins/Anims/Pistol/Jump/MM_Pistol_Jump_Fall_Loop.MM_Pistol_Jump_Fall_Loop")
+				};
+				static TWeakObjectPtr<UAnimSequence> CachedAnims[20];
 				if (!CachedAnims[DesiredState].IsValid())
 				{
-					CachedAnims[DesiredState] = LoadObject<UAnimSequence>(nullptr, AnimPaths[DesiredState]);
+					const TCHAR* Path = bHoldingPistol ? PistolAnimPaths[SubState] : KnifeAnimPaths[SubState];
+					CachedAnims[DesiredState] = LoadObject<UAnimSequence>(nullptr, Path);
 				}
 
 				if (UAnimSequence* TargetAnim = CachedAnims[DesiredState].Get())
 				{
 					float PlayRate = 1.0f;
-					if (DesiredState >= 5 && DesiredState <= 8)
+					if (SubState >= 5 && SubState <= 8)
 					{
-						PlayRate = 1.22f; // Brisk sprint arm swing
+						PlayRate = 1.22f;
 					}
-					else if (DesiredState >= 1 && DesiredState <= 4)
+					else if (SubState >= 1 && SubState <= 4)
 					{
-						PlayRate = bIsCrouching ? 0.62f : 0.78f; // Calm, noticeably slower walk arm swing
+						PlayRate = bIsCrouching ? 0.62f : 0.78f;
 					}
 					PlaySlotAnimationAsDynamicMontage(
 						TargetAnim,

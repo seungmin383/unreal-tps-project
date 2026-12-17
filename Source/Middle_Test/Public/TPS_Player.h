@@ -349,6 +349,11 @@ public:
 	void ForceResetForEndCinematic();
 
 	bool IsEndCinematicLocked() const;
+	void ToggleArmory();
+	void UpdatePreBattleIntroAnim(float DeltaTime);
+	class USpringArmComponent* GetSpringArmComp() const { return springArm; }
+	class UCameraComponent* GetCameraComp() const { return camera; }
+	float GetBaseFOV() const { return BaseFOV; }
 
 	UPROPERTY(Transient)
 	class USkeletalMeshComponent* AssaultRifleMesh = nullptr;
@@ -384,4 +389,15 @@ private:
 	FVector LastHitDirection = FVector::ForwardVector;
 	FVector DefaultMeshRelLoc = FVector(0.f, 0.f, -89.f);
 	FRotator DefaultMeshRelRot = FRotator(0.f, -90.f, 0.f);
+
+	// Pre-Battle Intro character animation state (RelaxedIdle -> WeaponRaise -> CombatReady)
+	uint8 IntroAnimStage = 0; // 0=None, 1=RelaxedIdle, 2=WeaponRaise, 3=CombatReady
+	float IntroWeaponRaiseEndTime = 0.f;
+	TWeakObjectPtr<UClass> CachedIntroDefaultAnimClass;
+
+	// 1-second respawn invulnerability window & visual blink feedback (non-UPROPERTY to keep BP serialization stable)
+	float RespawnInvulnEndTime = -10.f;
+	float RespawnBlinkRemaining = 0.f;
+	// Custom Armory StaticMesh weapon (Tripo 3D weapons at 1:1 cm scale, non-UPROPERTY for BP stability)
+	TWeakObjectPtr<class UStaticMeshComponent> ArmoryWeaponMesh;
 };

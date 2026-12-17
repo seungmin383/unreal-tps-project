@@ -10,6 +10,7 @@ class ADirectionalLight;
 class ASkyLight;
 class AExponentialHeightFog;
 class UMaterialInstanceDynamic;
+class UPreBattleIntroWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMatchAnnouncement, const FText&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMatchPhaseChanged, EMatchPhase, NewPhase);
@@ -37,7 +38,7 @@ public:
 	float MatchElapsedTime = 0.f;
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match")
-	float MatchTimeLimit = 720.f; // 12 minutes
+	float MatchTimeLimit = 0.f; // 0 = no time limit
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match")
 	ETeamType WinningTeam = ETeamType::None;
@@ -257,4 +258,72 @@ public:
 
 	UFUNCTION(NetMulticast, Reliable)
 	void Multicast_BroadcastSpecialKill(const FString& KillerName, ETeamType KillerTeam, ESpecialKillEvent SpecialEvent);
+
+public:
+	/** Pre-Battle Introduction Cinematic & 2v2 Matchup Roster (appended at end) */
+	UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, Category = "Match|PreBattleIntro")
+	FPreBattleIntroTiming IntroTiming;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|PreBattleIntro")
+	float IntroStartServerTime = -1.f;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|PreBattleIntro")
+	TArray<FIntroPlayerProfile> IntroRoster;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Match|PreBattleIntro")
+	FString BattlegroundDisplayName = TEXT("SECTOR-09 // RUINED DISTRICT");
+
+	UFUNCTION(BlueprintPure, Category = "Match|PreBattleIntro")
+	bool IsPreBattleIntroActive() const
+	{
+		return MatchPhase == EMatchPhase::Loading
+			|| MatchPhase == EMatchPhase::Introduction
+			|| MatchPhase == EMatchPhase::Preparing
+			|| MatchPhase == EMatchPhase::Countdown;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Match|PreBattleIntro")
+	bool IsCombatDisabled() const
+	{
+		return MatchPhase != EMatchPhase::InProgress || bEndCinematicActive;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Match|PreBattleIntro")
+	float GetPreBattleIntroElapsed() const;
+
+	UFUNCTION(BlueprintPure, Category = "Match|PreBattleIntro")
+	float GetHudIntroAlpha() const;
+
+	UFUNCTION(BlueprintPure, Category = "Armory|SupplyZone")
+	bool IsPlayerInFriendlySupplyZone(const class ATPS_Player* Player) const;
+
+protected:
+	void TickPreBattleIntro(float DeltaTime);
+	void EnsurePreBattleIntroWidget();
+	void UpdatePreBattleIntroCamera(float DeltaTime, float IntroElapsed);
+	void CleanupPreBattleIntro();
+
+	UPROPERTY(Transient)
+	UPreBattleIntroWidget* PreBattleIntroWidget = nullptr;
+
+	UPROPERTY(Transient)
+	ACameraActor* IntroCinematicCamera = nullptr;
+
+	bool bLocalIntroCameraActive = false;
+	bool bLocalIntroFinished = false;
+	bool bIntroAmbientPlayed = false;
+	bool bIntroWeaponRaiseTriggered = false;
+	bool bIntroCountdown3Played = false;
+	bool bIntroCountdown2Played = false;
+	bool bIntroCountdown1Played = false;
+	bool bIntroBattleStartPlayed = false;
+	FVector IntroCamStartLoc = FVector::ZeroVector;
+	FRotator IntroCamStartRot = FRotator::ZeroRotator;
+	float IntroCamStartFOV = 68.f;
+
+	// Local-only allied teammate blue outline (CustomDepth Stencil = 1 + M_PP_AllyOutline)
+	void SetupAllyOutlinePostProcess();
+	void UpdateAllyOutlineStencils(float DeltaTime);
+	TWeakObjectPtr<class APostProcessVolume> AllyOutlinePPV;
+	float AllyOutlineUpdateTimer = 0.f;
 };

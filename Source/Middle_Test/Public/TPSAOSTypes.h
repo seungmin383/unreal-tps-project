@@ -69,10 +69,13 @@ enum class ENeutralRobotType : uint8
 UENUM(BlueprintType)
 enum class EMatchPhase : uint8
 {
-	Waiting    UMETA(DisplayName = "Waiting"),
-	Preparing  UMETA(DisplayName = "Preparing"),
-	InProgress UMETA(DisplayName = "In Progress"),
-	Ended      UMETA(DisplayName = "Ended")
+	Waiting      UMETA(DisplayName = "Waiting"),
+	Preparing    UMETA(DisplayName = "Preparing"),
+	InProgress   UMETA(DisplayName = "In Progress"),
+	Ended        UMETA(DisplayName = "Ended"),
+	Loading      UMETA(DisplayName = "Loading"),
+	Introduction UMETA(DisplayName = "Introduction"),
+	Countdown    UMETA(DisplayName = "Countdown")
 };
 
 USTRUCT(BlueprintType)
@@ -319,4 +322,69 @@ struct FKillConfirmData
 
 	UPROPERTY(BlueprintReadOnly, Category = "KillConfirm")
 	bool bIsShutdown = false;
+};
+
+/** Replicated real participant profile for Pre-Battle Introduction 2v2 matchup UI */
+USTRUCT(BlueprintType)
+struct FIntroPlayerProfile
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	FString PlayerName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	ETeamType Team = ETeamType::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	EWeaponType PrimaryWeapon = EWeaponType::AssaultRifle;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	EWeaponType SecondaryWeapon = EWeaponType::SniperRifle;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	int32 PlayerId = -1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	bool bIsBot = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Intro")
+	int32 TeamSlotIndex = 0;
+};
+
+/** Editable timeline configuration for Pre-Battle Introduction Cinematic (seconds from IntroStartServerTime) */
+USTRUCT(BlueprintType)
+struct FPreBattleIntroTiming
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float NoiseRevealEnd = 0.55f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float BlueProfileStart = 0.55f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float RedProfileStart = 1.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float ProfileExitStart = 3.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float ProfileExitEnd = 3.55f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float WeaponRaiseStart = 3.55f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float PrepareTextStart = 4.00f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float CountdownStart = 4.50f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float BattleStartTime = 7.50f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Intro|Timing")
+	float HudFadeEnd = 8.15f;
 };

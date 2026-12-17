@@ -281,7 +281,7 @@ void ATurretActor::Tick(float DeltaTime)
 	}
 	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			return;
 		}

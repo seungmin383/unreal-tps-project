@@ -373,4 +373,14 @@ protected:
 	float ImpactVFXEndScale = 5.f;
 	float ImpactVFXBaseLightIntensity = 0.f;
 	EBossAttackPattern ActiveImpactPattern = EBossAttackPattern::GroundShockwave;
+
+	// Heavy mechanical collapse & M_DeathDissolve fade on final death (restored cleanly on respawn)
+	bool bBossDeathDissolveActive = false;
+	bool bBossDissolveApplied = false;
+	float BossDeathDissolveElapsed = 0.f;
+	bool bBossDeathTransformCached = false;
+	FVector BossMeshDefaultRelLoc = FVector::ZeroVector;
+	FRotator BossMeshDefaultRelRot = FRotator::ZeroRotator;
+	TArray<TWeakObjectPtr<UMaterialInterface>> BossCachedOriginalMaterials;
+	TWeakObjectPtr<UMaterialInstanceDynamic> BossDeathDissolveMID;
 };

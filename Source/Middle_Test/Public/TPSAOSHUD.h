@@ -6,7 +6,10 @@
 #include "TPSAOSHUD.generated.h"
 
 class ULobbyWidget;
+class UTacticalArmoryWidget;
 class UTexture2D;
+class UTextureRenderTarget2D;
+class ASceneCapture2D;
 class SWidget;
 class STextBlock;
 class SBorder;
@@ -50,6 +53,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "HUD|Scoreboard")
 	bool IsScoreboardVisible() const { return bScoreboardVisibleThisFrame; }
 
+	UFUNCTION(BlueprintPure, Category = "HUD|Armory")
+	bool IsArmoryOpen() const;
+
+	void ToggleArmoryFromInput();
+	void CloseArmoryFromInput();
+
 protected:
 	UFUNCTION()
 	void HandleMatchAnnouncement(const FText& Message);
@@ -83,6 +92,10 @@ protected:
 	void DrawSpecialKillBanner();
 	void DrawBorderedBox(float X, float Y, float Width, float Height,
 	                     const FLinearColor& FillColor, const FLinearColor& BorderColor, float Thickness = 1.5f);
+	void EnsureUIGraphicsLoaded();
+	void CaptureMinimapRenderTargetOnce();
+	void DrawIconCentered(UTexture2D* Tex, float CX, float CY, float Size, const FLinearColor& Tint = FLinearColor::White);
+	void DrawRotatedIcon(UTexture2D* Tex, float CX, float CY, float Size, float AngleDeg, const FLinearColor& Tint = FLinearColor::White);
 
 protected:
 	UPROPERTY()
@@ -114,6 +127,31 @@ protected:
 
 	UPROPERTY(Transient)
 	UTexture2D* MinimapTexture = nullptr;
+
+	UPROPERTY(Transient)
+	UTextureRenderTarget2D* MinimapRenderTarget = nullptr;
+
+	TWeakObjectPtr<ASceneCapture2D> PendingMinimapCaptureActor;
+	bool bMinimapRTCaptured = false;
+	float MinimapCaptureReadyTime = 0.f;
+
+	bool bUIGraphicsLoaded = false;
+	UPROPERTY(Transient) UTexture2D* TexMinimapFrame = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexPanelHUD = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexPanelCompact = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexPanelBanner = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconCore = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconTurret = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconBoss = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconNeutral = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconPlayerArrow = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconKillSkull = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconHeadshot = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconOverload = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexIconBarrier = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexWeaponAR = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexWeaponSniper = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexWeaponKnife = nullptr;
 
 	// Structured Kill Feed, Kill Confirmation, and Special Kill Queue (appended at end)
 	bool bPlayerKillBound = false;
@@ -147,4 +185,16 @@ protected:
 	FQueuedSpecialBanner ActiveSpecialBanner;
 	float SpecialBannerSpawnTime = -10.f;
 	float SpecialBannerExpireTime = -10.f;
+
+	// Tactical Armory Overlay, Credit HUD & 4-Slot Consumables (appended at end)
+	void HandleArmoryAndConsumableInputs(class ATPS_Player* Player, class ATPSAOSGameState* GS);
+	void DrawArmoryCreditAndConsumableHUD(class ATPS_Player* Player, class ATPSAOSGameState* GS, UFont* Font, float W, float H);
+	void DrawReconSensorMinimapOverlays(const FVector& MapMin, const FVector& MapMax, float MapX, float MapY, float MapSize, ETeamType LocalTeam);
+
+	UPROPERTY(Transient) UTacticalArmoryWidget* ArmoryWidget = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexArmorySlotFrame = nullptr;
+	UPROPERTY(Transient) UTexture2D* TexArmoryCreditIcon = nullptr;
+	bool bWasInSupplyZone = false;
+	bool bOpenedArmoryInSupplyZone = false;
+	float DisplayedCreditsSmooth = 500.f;
 };

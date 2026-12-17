@@ -189,6 +189,14 @@ protected:
 	FTimerHandle AttackAnimTimerHandle;
 	FTimerHandle DeathHideTimerHandle;
 
+	// Death collapse & M_DeathDissolve fade state (original materials restored on camp respawn)
+	bool bDeathDissolveActive = false;
+	bool bDissolveMaterialApplied = false;
+	float DeathDissolveElapsed = 0.f;
+	float DeathDissolveStartDelay = 0.90f;
+	TArray<TWeakObjectPtr<UMaterialInterface>> CachedOriginalMaterials;
+	TWeakObjectPtr<UMaterialInstanceDynamic> DeathDissolveMID;
+
 	float BaseMaxHP = 300.f;
 	float BaseAttackDamage = 25.f;
 	bool bBaseStatsCached = false;

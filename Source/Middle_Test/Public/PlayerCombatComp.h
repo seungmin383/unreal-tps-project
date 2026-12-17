@@ -69,6 +69,7 @@ public:
 public:
 	void InitCombatReferences(UCameraComponent* InCamera, UStaticMeshComponent* InWeaponMesh);
 	void InitExtraWeaponMeshes(USkeletalMeshComponent* InAssaultRifleMesh, UStaticMeshComponent* InKnifeMesh);
+	void InitArmoryWeaponMesh(UStaticMeshComponent* InArmoryMesh);
 	void RefreshActiveWeaponMeshVisibility() { ApplyActiveWeaponMesh(); }
 
 	UFUNCTION(BlueprintCallable, Category = "Combat")
@@ -89,6 +90,10 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void RefillAllAmmo();
+
+	/** Equips a purchased/default Armory weapon into Slot 0 (Primary) or Slot 1 (Secondary) */
+	void EquipArmoryWeapon(int32 SlotIndex, const FWeaponData& NewWeaponData);
+	bool IsWeaponSlotEmpty(int32 SlotIndex) const;
 
 	UFUNCTION(BlueprintPure, Category = "Combat")
 	int32 GetActiveSlotIndex() const { return ActiveSlotIndex; }
@@ -150,7 +155,7 @@ protected:
 
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_ActiveSlotIndex)
-	int32 ActiveSlotIndex = 0;
+	int32 ActiveSlotIndex = 1;
 
 	UPROPERTY(ReplicatedUsing = OnRep_SlotAmmo)
 	TArray<int32> SlotAmmo;
@@ -184,4 +189,6 @@ protected:
 
 	UPROPERTY(Transient)
 	UStaticMeshComponent* OwnerKnifeMesh = nullptr;
+
+	TWeakObjectPtr<UStaticMeshComponent> OwnerArmoryWeaponMesh;
 };

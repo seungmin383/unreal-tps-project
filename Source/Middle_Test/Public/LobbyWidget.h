@@ -5,6 +5,7 @@
 #include "LobbyWidget.generated.h"
 
 class UButton;
+class UEditableTextBox;
 class UTextBlock;
 
 UCLASS()
@@ -23,6 +24,14 @@ protected:
 	UFUNCTION()
 	void HandlePracticeClicked();
 
+	UFUNCTION()
+	void HandleHostMatchClicked();
+
+	UFUNCTION()
+	void HandleJoinMatchClicked();
+
+	static FString DetectLocalIPv4();
+
 protected:
 	UPROPERTY()
 	UButton* FindMatchButton = nullptr;
@@ -34,5 +43,23 @@ protected:
 	UButton* PracticeButton = nullptr;
 
 	UPROPERTY()
+	UButton* HostMatchButton = nullptr;
+
+	UPROPERTY()
+	UTextBlock* HostMatchButtonText = nullptr;
+
+	UPROPERTY()
+	UEditableTextBox* JoinIpTextBox = nullptr;
+
+	UPROPERTY()
+	UButton* JoinMatchButton = nullptr;
+
+	UPROPERTY()
+	UTextBlock* NetworkInfoText = nullptr;
+
+	UPROPERTY()
 	UTextBlock* StatusText = nullptr;
+
+	FString CachedLocalIP;
+	bool bJoiningInProgress = false;
 };

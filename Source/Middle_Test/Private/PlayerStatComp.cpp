@@ -1,7 +1,9 @@
 #include "PlayerStatComp.h"
 
 #include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+#include "TPSAOSPlayerState.h"
 
 UPlayerStatComp::UPlayerStatComp()
 {
@@ -99,11 +101,25 @@ float UPlayerStatComp::ApplyDamage(float DamageAmount, AController* EventInstiga
 
 	float RemainingDamage = DamageAmount;
 	float ShieldAbsorbed = 0.f;
-	if (CurrentShield > 0.f && BarrierBuffRemaining > 0.f)
+
+	// Cancel active Medkit channel on taking any damage & absorb TempBatteryShield (Shield Battery) first!
+	if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
 	{
-		ShieldAbsorbed = FMath::Min(CurrentShield, RemainingDamage);
-		CurrentShield = FMath::Max(0.f, CurrentShield - ShieldAbsorbed);
-		RemainingDamage -= ShieldAbsorbed;
+		if (ATPSAOSPlayerState* PS = OwnerPawn->GetPlayerState<ATPSAOSPlayerState>())
+		{
+			PS->CancelMedkitChannel();
+			const float AfterBattery = PS->AbsorbTempBatteryShieldDamage(RemainingDamage);
+			ShieldAbsorbed += (RemainingDamage - AfterBattery);
+			RemainingDamage = AfterBattery;
+		}
+	}
+
+	if (CurrentShield > 0.f && BarrierBuffRemaining > 0.f && RemainingDamage > 0.f)
+	{
+		const float BarrierAbsorbed = FMath::Min(CurrentShield, RemainingDamage);
+		ShieldAbsorbed += BarrierAbsorbed;
+		CurrentShield = FMath::Max(0.f, CurrentShield - BarrierAbsorbed);
+		RemainingDamage -= BarrierAbsorbed;
 
 		if (CurrentShield <= 0.f)
 		{

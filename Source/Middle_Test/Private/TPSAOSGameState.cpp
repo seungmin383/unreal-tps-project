@@ -1,4 +1,4 @@
-#include "TPSAOSGameState.h"
+﻿#include "TPSAOSGameState.h"
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -9,17 +9,24 @@
 #include "Components/SkyLightComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetMathLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
 #include "NeutralRobot.h"
+#include "PreBattleIntroWidget.h"
 #include "ProductionCore.h"
 #include "RobotMinion.h"
 #include "Sound/AmbientSound.h"
+#include "Sound/SoundBase.h"
 #include "TPSAOSFeel.h"
+#include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
 
 ATPSAOSGameState::ATPSAOSGameState()
@@ -33,11 +40,26 @@ void ATPSAOSGameState::BeginPlay()
 	Super::BeginPlay();
 	CacheDayNightActors();
 	UpdateDayNightLighting();
+
+	// Immediately cover screen with static noise on frame 0 during Loading/Intro so uninitialized map never flashes
+	if (IsPreBattleIntroActive())
+	{
+		EnsurePreBattleIntroWidget();
+	}
+
+	SetupAllyOutlinePostProcess();
 }
 
 void ATPSAOSGameState::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	UpdateAllyOutlineStencils(DeltaTime);
+
+	if (!bLocalIntroFinished && (IsPreBattleIntroActive() || PreBattleIntroWidget != nullptr || IntroCinematicCamera != nullptr))
+	{
+		TickPreBattleIntro(DeltaTime);
+	}
 
 	if (bEndCinematicActive)
 	{
@@ -48,7 +70,7 @@ void ATPSAOSGameState::Tick(float DeltaTime)
 		TickEndCinematic(DeltaTime);
 	}
 
-	if (!bEnableDayNightCycle)
+	if (!bEnableDayNightCycle || IsPreBattleIntroActive())
 	{
 		return;
 	}
@@ -108,6 +130,10 @@ void ATPSAOSGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(ATPSAOSGameState, DestroyedCoreLocation);
 	DOREPLIFETIME(ATPSAOSGameState, LastCoreImpactLocation);
 	DOREPLIFETIME(ATPSAOSGameState, EndCinematicStartServerTime);
+	DOREPLIFETIME(ATPSAOSGameState, IntroTiming);
+	DOREPLIFETIME(ATPSAOSGameState, IntroStartServerTime);
+	DOREPLIFETIME(ATPSAOSGameState, IntroRoster);
+	DOREPLIFETIME(ATPSAOSGameState, BattlegroundDisplayName);
 }
 
 void ATPSAOSGameState::Multicast_BroadcastAnnouncement_Implementation(const FText& Message)
@@ -495,8 +521,12 @@ void ATPSAOSGameState::StartLocalEndCinematic()
 		return;
 	}
 
-	// 2) Duck existing ambient combat audio
+	// 2) Duck existing ambient combat audio & disable AllyOutline PPV so inversion wave renders cleanly
 	DuckAmbientAudio(0.15f);
+	if (AllyOutlinePPV.IsValid())
+	{
+		AllyOutlinePPV->BlendWeight = 0.f;
+	}
 
 	// 3) Compute unobstructed heroic cinematic camera framing for Blue or Red Core
 	const FVector CoreLoc(DestroyedCoreLocation);
@@ -551,6 +581,16 @@ void ATPSAOSGameState::StartLocalEndCinematic()
 
 					CamComp->PostProcessSettings.WeightedBlendables.Array.Reset();
 					CamComp->PostProcessSettings.AddBlendable(InversionWaveMID, 1.0f);
+
+					// Also attach to a top-priority unbound PostProcessVolume so color inversion ALWAYS renders even mid-blend
+					if (APostProcessVolume* InvPPV = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SP))
+					{
+						InvPPV->SetReplicates(false);
+						InvPPV->bUnbound = true;
+						InvPPV->Priority = 999.f;
+						InvPPV->BlendWeight = 1.0f;
+						InvPPV->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, InversionWaveMID));
+					}
 				}
 			}
 		}
@@ -706,4 +746,375 @@ void ATPSAOSGameState::TickEndCinematic(float DeltaTime)
 		}
 		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Asset/StarterContent/Audio/Light02.Light02"), 0.65f, 0.72f, 0.76f);
 	}
+}
+
+// ============================================================================
+// Pre-Battle Introduction Cinematic & Seamless TPS Camera Handoff
+// ============================================================================
+
+float ATPSAOSGameState::GetPreBattleIntroElapsed() const
+{
+	if (IntroStartServerTime < 0.f)
+	{
+		return -1.f;
+	}
+	return FMath::Max(0.f, GetServerWorldTimeSeconds() - IntroStartServerTime);
+}
+
+float ATPSAOSGameState::GetHudIntroAlpha() const
+{
+	if (IsPreBattleIntroActive())
+	{
+		return 0.f;
+	}
+	if (IntroStartServerTime < 0.f)
+	{
+		return 1.f;
+	}
+	const float Elapsed = GetPreBattleIntroElapsed();
+	return FMath::Clamp((Elapsed - IntroTiming.BattleStartTime) / FMath::Max(0.15f, IntroTiming.HudFadeEnd - IntroTiming.BattleStartTime), 0.f, 1.f);
+}
+
+void ATPSAOSGameState::EnsurePreBattleIntroWidget()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer || PreBattleIntroWidget != nullptr)
+	{
+		return;
+	}
+
+	APlayerController* LocalPC = World->GetFirstPlayerController();
+	if (LocalPC == nullptr || !LocalPC->IsLocalController())
+	{
+		return;
+	}
+
+	PreBattleIntroWidget = CreateWidget<UPreBattleIntroWidget>(LocalPC, UPreBattleIntroWidget::StaticClass());
+	if (PreBattleIntroWidget != nullptr)
+	{
+		PreBattleIntroWidget->AddToViewport(120);
+	}
+}
+
+void ATPSAOSGameState::UpdatePreBattleIntroCamera(float DeltaTime, float IntroElapsed)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	APlayerController* LocalPC = World->GetFirstPlayerController();
+	if (LocalPC == nullptr || !LocalPC->IsLocalController())
+	{
+		return;
+	}
+
+	ATPS_Player* LocalPlayer = Cast<ATPS_Player>(LocalPC->GetPawn());
+	if (LocalPlayer == nullptr)
+	{
+		return;
+	}
+
+	// Ensure intro camera actor exists
+	if (IntroCinematicCamera == nullptr)
+	{
+		const FVector PlayerLoc = LocalPlayer->GetActorLocation();
+		const FVector Fwd = LocalPlayer->GetActorForwardVector();
+		const FVector Right = LocalPlayer->GetActorRightVector();
+
+		// Front-quarter cinematic squad framing showing self + squadmate + team base & battlefield
+		const FVector TraceStart = PlayerLoc + FVector(0.f, 0.f, 85.f);
+		FVector DesiredCamLoc = PlayerLoc + Fwd * 340.f + Right * 165.f + FVector(0.f, 0.f, 108.f);
+
+		// Collision safety probe so intro camera never clips inside a wall, pillar, or prop
+		FHitResult Hit;
+		FCollisionQueryParams QueryParams;
+		QueryParams.AddIgnoredActor(LocalPlayer);
+		if (World->LineTraceSingleByChannel(Hit, TraceStart, DesiredCamLoc, ECC_Camera, QueryParams))
+		{
+			DesiredCamLoc = Hit.ImpactPoint - (DesiredCamLoc - TraceStart).GetSafeNormal() * 32.f;
+		}
+
+		const FVector LookTarget = PlayerLoc + Right * 36.f + FVector(0.f, 0.f, 78.f);
+		IntroCamStartLoc = DesiredCamLoc;
+		IntroCamStartRot = UKismetMathLibrary::FindLookAtRotation(DesiredCamLoc, LookTarget);
+		IntroCamStartFOV = 66.f;
+
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		IntroCinematicCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), IntroCamStartLoc, IntroCamStartRot, SpawnParams);
+		if (IntroCinematicCamera != nullptr && IntroCinematicCamera->GetCameraComponent() != nullptr)
+		{
+			IntroCinematicCamera->GetCameraComponent()->bConstrainAspectRatio = false;
+			IntroCinematicCamera->GetCameraComponent()->SetFieldOfView(IntroCamStartFOV);
+		}
+
+		// Lock control rotation to match player's facing direction toward battlefield center
+		LocalPC->SetControlRotation(LocalPlayer->GetActorRotation());
+	}
+
+	if (IntroCinematicCamera == nullptr)
+	{
+		return;
+	}
+
+	// Phase 01~04: Hold dramatic squad shot with subtle organic drift
+	if (IntroElapsed < IntroTiming.WeaponRaiseStart)
+	{
+		if (!bLocalIntroCameraActive)
+		{
+			bLocalIntroCameraActive = true;
+			LocalPC->SetViewTarget(IntroCinematicCamera);
+		}
+		const float DriftT = FMath::Max(0.f, IntroElapsed);
+		const FVector Right = LocalPlayer->GetActorRightVector();
+		const FVector CurLoc = IntroCamStartLoc + Right * (FMath::Sin(DriftT * 0.45f) * 16.f);
+		const FVector LookTarget = LocalPlayer->GetActorLocation() + Right * 36.f + FVector(0.f, 0.f, 78.f);
+		IntroCinematicCamera->SetActorLocationAndRotation(CurLoc, UKismetMathLibrary::FindLookAtRotation(CurLoc, LookTarget));
+		return;
+	}
+
+	// Phase 05~06: Smoothly interpolate from Intro Cinematic Camera into EXACT TPS Camera transform (1.45s blend)
+	constexpr float BlendDuration = 1.45f;
+	const float BlendAlpha = FMath::Clamp((IntroElapsed - IntroTiming.WeaponRaiseStart) / BlendDuration, 0.f, 1.f);
+
+	if (BlendAlpha < 1.f && bLocalIntroCameraActive)
+	{
+		// Keep player control rotation aligned facing forward during blend so handoff has zero snap
+		LocalPC->SetControlRotation(LocalPlayer->GetActorRotation());
+
+		FVector TPSLoc = LocalPlayer->GetActorLocation() - LocalPlayer->GetActorForwardVector() * 320.f + FVector(0.f, 0.f, 110.f);
+		FRotator TPSRot = LocalPlayer->GetActorRotation();
+		float TPSFOV = LocalPlayer->GetBaseFOV();
+		if (const UCameraComponent* TPSCam = LocalPlayer->GetCameraComp())
+		{
+			TPSLoc = TPSCam->GetComponentLocation();
+			TPSRot = TPSCam->GetComponentRotation();
+		}
+
+		const float Eased = FMath::InterpEaseInOut(0.f, 1.f, BlendAlpha, 2.5f);
+		const FVector CurLoc = FMath::Lerp(IntroCamStartLoc, TPSLoc, Eased);
+		const FQuat CurQuat = FQuat::Slerp(IntroCamStartRot.Quaternion(), TPSRot.Quaternion(), Eased);
+		const float CurFOV = FMath::Lerp(IntroCamStartFOV, TPSFOV, Eased);
+
+		IntroCinematicCamera->SetActorLocationAndRotation(CurLoc, CurQuat.Rotator());
+		if (IntroCinematicCamera->GetCameraComponent() != nullptr)
+		{
+			IntroCinematicCamera->GetCameraComponent()->SetFieldOfView(CurFOV);
+		}
+	}
+	else if (bLocalIntroCameraActive)
+	{
+		// Seamless zero-pop handoff back to player's TPS SpringArm camera
+		bLocalIntroCameraActive = false;
+		LocalPC->SetViewTarget(LocalPlayer);
+		IntroCinematicCamera->Destroy();
+		IntroCinematicCamera = nullptr;
+	}
+}
+
+void ATPSAOSGameState::TickPreBattleIntro(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	const bool bLoading = (MatchPhase == EMatchPhase::Loading);
+	const float IntroElapsed = GetPreBattleIntroElapsed();
+
+	// Late-joiner safety: if match is already well into InProgress, skip intro cleanly
+	if (!IsPreBattleIntroActive() && (IntroStartServerTime < 0.f || IntroElapsed > IntroTiming.HudFadeEnd + 0.45f))
+	{
+		CleanupPreBattleIntro();
+		bLocalIntroFinished = true;
+		return;
+	}
+
+	EnsurePreBattleIntroWidget();
+
+	// Ensure GameOnly input mode & mouse hidden for BattleGround
+	if (APlayerController* LocalPC = World->GetFirstPlayerController())
+	{
+		if (LocalPC->IsLocalController() && LocalPC->bShowMouseCursor)
+		{
+			LocalPC->bShowMouseCursor = false;
+			FInputModeGameOnly GameModeInput;
+			LocalPC->SetInputMode(GameModeInput);
+		}
+	}
+
+	// Play pre-battle low ambient tension pulse once noise begins clearing
+	if (!bLoading && IntroElapsed >= 0.05f && !bIntroAmbientPlayed)
+	{
+		bIntroAmbientPlayed = true;
+		if (USoundBase* AmbSfx = LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/Intro/S_Intro_AmbientPulse.S_Intro_AmbientPulse")))
+		{
+			UGameplayStatics::PlaySound2D(this, AmbSfx, 0.58f);
+		}
+	}
+
+	UpdatePreBattleIntroCamera(DeltaTime, IntroElapsed);
+
+	if (PreBattleIntroWidget != nullptr)
+	{
+		int32 LocalPlayerId = -1;
+		if (const APlayerController* LocalPC = World->GetFirstPlayerController())
+		{
+			if (const APlayerState* LocalPS = LocalPC->PlayerState)
+			{
+				LocalPlayerId = LocalPS->GetPlayerId();
+			}
+		}
+		PreBattleIntroWidget->SyncWithGameState(IntroElapsed, IntroTiming, IntroRoster, BattlegroundDisplayName, LocalPlayerId, bLoading);
+	}
+}
+
+void ATPSAOSGameState::CleanupPreBattleIntro()
+{
+	if (PreBattleIntroWidget != nullptr)
+	{
+		PreBattleIntroWidget->RemoveFromParent();
+		PreBattleIntroWidget = nullptr;
+	}
+	if (IntroCinematicCamera != nullptr)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			if (APlayerController* LocalPC = World->GetFirstPlayerController())
+			{
+				if (APawn* Pawn = LocalPC->GetPawn())
+				{
+					LocalPC->SetViewTarget(Pawn);
+				}
+			}
+		}
+		IntroCinematicCamera->Destroy();
+		IntroCinematicCamera = nullptr;
+	}
+	bLocalIntroCameraActive = false;
+}
+
+// ============================================================================
+// Team-Relative Allied Teammate Blue Outline (CustomDepth Stencil = 1)
+// ============================================================================
+
+void ATPSAOSGameState::SetupAllyOutlinePostProcess()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer || AllyOutlinePPV.IsValid())
+	{
+		return;
+	}
+
+	UMaterialInterface* OutlineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/PostProcess/M_PP_AllyOutline.M_PP_AllyOutline"));
+	if (OutlineMat == nullptr)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (PPV != nullptr)
+	{
+		PPV->bUnbound = true;
+		PPV->Priority = 5.0f;
+		PPV->BlendWeight = 1.0f;
+		PPV->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, OutlineMat));
+		AllyOutlinePPV = PPV;
+	}
+}
+
+void ATPSAOSGameState::UpdateAllyOutlineStencils(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	AllyOutlineUpdateTimer -= DeltaTime;
+	if (AllyOutlineUpdateTimer > 0.f)
+	{
+		return;
+	}
+	AllyOutlineUpdateTimer = 0.20f; // 5 Hz lightweight local update
+
+	if (!AllyOutlinePPV.IsValid())
+	{
+		SetupAllyOutlinePostProcess();
+	}
+
+	APlayerController* LocalPC = World->GetFirstPlayerController();
+	ATPS_Player* LocalPawn = (LocalPC != nullptr) ? Cast<ATPS_Player>(LocalPC->GetPawn()) : nullptr;
+	ETeamType LocalTeam = ETeamType::None;
+	if (LocalPawn != nullptr)
+	{
+		LocalTeam = LocalPawn->GetTeam_Implementation();
+	}
+	else if (LocalPC != nullptr)
+	{
+		if (const ATPSAOSPlayerState* LocalPS = LocalPC->GetPlayerState<ATPSAOSPlayerState>())
+		{
+			LocalTeam = LocalPS->Team;
+		}
+	}
+
+	for (TActorIterator<ATPS_Player> It(World); It; ++It)
+	{
+		ATPS_Player* Player = *It;
+		if (Player == nullptr)
+		{
+			continue;
+		}
+
+		// Blue outline ONLY on OTHER living teammates of the local player's own team (reciprocal for both teams!)
+		const bool bIsAlliedTeammate = !bEndCinematicActive
+			&& (LocalTeam != ETeamType::None)
+			&& (Player != LocalPawn)
+			&& Player->IsAlive_Implementation()
+			&& (Player->GetTeam_Implementation() == LocalTeam);
+
+		if (USkeletalMeshComponent* MeshComp = Player->GetMesh())
+		{
+			// Dedicated Stencil 50 = Allied Teammate ONLY (Stencil 1 = Self/Enemy, 2 = Boss, 3 = Neutral, 4 = Minions)
+			const int32 DesiredStencil = bIsAlliedTeammate ? 50 : 1;
+			if (!MeshComp->bRenderCustomDepth)
+			{
+				MeshComp->SetRenderCustomDepth(true);
+			}
+			if (MeshComp->CustomDepthStencilValue != DesiredStencil)
+			{
+				MeshComp->SetCustomDepthStencilValue(DesiredStencil);
+			}
+		}
+	}
+}
+
+bool ATPSAOSGameState::IsPlayerInFriendlySupplyZone(const ATPS_Player* Player) const
+{
+	if (Player == nullptr || GetWorld() == nullptr || !Player->IsAlive_Implementation())
+	{
+		return false;
+	}
+	const ETeamType PlayerTeam = Player->GetTeam_Implementation();
+	if (PlayerTeam != ETeamType::Blue && PlayerTeam != ETeamType::Red)
+	{
+		return false;
+	}
+	for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
+	{
+		const AProductionCore* Core = *It;
+		if (Core != nullptr && Core->GetTeam_Implementation() == PlayerTeam)
+		{
+			if (Core->IsActorInSupplyZone(Player))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }

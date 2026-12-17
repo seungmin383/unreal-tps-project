@@ -22,7 +22,10 @@ public class Middle_Test : ModuleRules
 			"Slate",
 			"SlateCore",
 			"NetCore",
-			"Niagara"
+			"Sockets",
+			"Niagara",
+			"CinematicCamera",
+			"ApplicationCore"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

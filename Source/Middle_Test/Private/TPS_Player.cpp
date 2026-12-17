@@ -11,6 +11,7 @@
 #include "TPSAOSFeel.h"
 #include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
+#include "TPSAOSHUD.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -380,21 +381,60 @@ void ATPS_Player::BeginPlay()
 				KnifeMesh->SetReceivesDecals(false);
 				KnifeMesh->SetRenderCustomDepth(true);
 				KnifeMesh->SetCustomDepthStencilValue(1);
-				if (UStaticMesh* KnifeSM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Fab/Combat_Knife/knife/StaticMeshes/knife.knife")))
+				UStaticMesh* KnifeSM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Fab/Combat_Knife/knife/StaticMeshes/knife.knife"));
+				const bool bUsingFabKnife = (KnifeSM != nullptr);
+				if (KnifeSM == nullptr)
+				{
+					KnifeSM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Lobby/Meshes/SM_Lobby_CombatKnife.SM_Lobby_CombatKnife"));
+				}
+				if (KnifeSM != nullptr)
 				{
 					KnifeMesh->SetStaticMesh(KnifeSM);
 				}
-				// Knife raw bounds are 432.5 units along +X -> scale 0.075 (~32cm), aligned cleanly in right hand
-				KnifeMesh->SetRelativeLocation(FVector(-4.f, 4.f, 0.f));
-				KnifeMesh->SetRelativeRotation(FRotator(0.f, 163.f, 0.f));
-				KnifeMesh->SetRelativeScale3D(FVector(0.075f, 0.075f, 0.075f));
+				if (bUsingFabKnife)
+				{
+					KnifeMesh->SetRelativeLocation(FVector(-4.f, 4.f, 0.f));
+					KnifeMesh->SetRelativeRotation(FRotator(0.f, 163.f, 0.f));
+					KnifeMesh->SetRelativeScale3D(FVector(0.075f, 0.075f, 0.075f));
+				}
+				else
+				{
+					// On UE5 Mannequin hand_r: -X is wrist->fingers, +Z is thumb/forward grip axis
+					KnifeMesh->SetRelativeLocation(FVector(-8.5f, 3.0f, 1.5f));
+					KnifeMesh->SetRelativeRotation(FRotator(85.f, 0.f, 90.f));
+					KnifeMesh->SetRelativeScale3D(FVector(1.0f, 1.0f, 1.0f));
+				}
 				KnifeMesh->SetVisibility(false, true);
+			}
+		}
+
+		// Custom Armory Weapon StaticMesh (1:1 real-world cm scale for all 9 Tripo weapons)
+		if (!ArmoryWeaponMesh.IsValid())
+		{
+			UStaticMeshComponent* ArmoryComp = NewObject<UStaticMeshComponent>(this, TEXT("ArmoryWeaponMesh"));
+			if (ArmoryComp != nullptr)
+			{
+				ArmoryComp->SetupAttachment(GetMesh(), TEXT("hand_rSocket"));
+				ArmoryComp->RegisterComponent();
+				ArmoryComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				ArmoryComp->SetReceivesDecals(false);
+				ArmoryComp->SetRenderCustomDepth(true);
+				ArmoryComp->SetCustomDepthStencilValue(1);
+				const FRotator HandRot = (sniperMesh != nullptr)
+					? sniperMesh->GetRelativeRotation()
+					: FRotator(22.91f, 73.07f, 6.55f);
+				ArmoryComp->SetRelativeLocation(FVector(-14.f, 4.f, -2.f));
+				ArmoryComp->SetRelativeRotation(HandRot);
+				ArmoryComp->SetRelativeScale3D(FVector(1.0f, 1.0f, 1.0f));
+				ArmoryComp->SetVisibility(false, true);
+				ArmoryWeaponMesh = ArmoryComp;
 			}
 		}
 
 		if (playerCombatComponent != nullptr)
 		{
 			playerCombatComponent->InitExtraWeaponMeshes(AssaultRifleMesh, KnifeMesh);
+			playerCombatComponent->InitArmoryWeaponMesh(ArmoryWeaponMesh.Get());
 		}
 	}
 
@@ -440,14 +480,10 @@ void ATPS_Player::BeginPlay()
 	}
 	if (DarkZoneAmbientLight != nullptr)
 	{
-		DarkZoneAmbientLight->SetLightColor(DarkZoneLightColor);
-		DarkZoneAmbientLight->SetUseInverseSquaredFalloff(false);
-		DarkZoneAmbientLight->SetLightFalloffExponent(2.0f);
-		DarkZoneAmbientLight->SetAttenuationRadius(DarkZoneLightRadius);
-		DarkZoneAmbientLight->SetSourceRadius(45.f);
-		DarkZoneAmbientLight->SetCastShadows(false);
+		bEnableDarkZoneAmbientLight = false;
 		DarkZoneAmbientLight->SetIntensity(0.f);
 		DarkZoneAmbientLight->SetVisibility(false);
+		DarkZoneAmbientLight->SetActive(false);
 	}
 
 	if (UWorld* World = GetWorld())
@@ -543,6 +579,34 @@ void ATPS_Player::PawnClientRestart()
 void ATPS_Player::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	UpdatePreBattleIntroAnim(DeltaTime);
+
+	// 1-second respawn invulnerability blink feedback (visible to self and all other players)
+	if (RespawnBlinkRemaining > 0.f)
+	{
+		RespawnBlinkRemaining = FMath::Max(0.f, RespawnBlinkRemaining - DeltaTime);
+		if (USkeletalMeshComponent* SkelMesh = GetMesh())
+		{
+			if (RespawnBlinkRemaining <= 0.f)
+			{
+				SkelMesh->SetVisibility(true, true);
+				if (playerCombatComponent != nullptr)
+				{
+					playerCombatComponent->RefreshActiveWeaponMeshVisibility();
+				}
+			}
+			else
+			{
+				const bool bBlinkOn = (FMath::Sin(RespawnBlinkRemaining * 36.f) >= 0.f);
+				SkelMesh->SetVisibility(bBlinkOn, true);
+				if (bBlinkOn && playerCombatComponent != nullptr)
+				{
+					playerCombatComponent->RefreshActiveWeaponMeshVisibility();
+				}
+			}
+		}
+	}
 
 	// Dynamic sprint/dash acceleration intensity, FOV boost, and subtle camera arm pull-back
 	float TargetSprintIntensity = 0.f;
@@ -1008,40 +1072,16 @@ float ATPS_Player::ProbeLocalDarknessFactor()
 
 void ATPS_Player::UpdateDarkZoneAmbientLight(float DeltaTime)
 {
-	if (DarkZoneAmbientLight == nullptr)
+	if (DarkZoneAmbientLight != nullptr)
 	{
-		return;
-	}
-
-	const bool bAlive = (playerStatComponent == nullptr) || !playerStatComponent->IsDead();
-	if (!bEnableDarkZoneAmbientLight || !bAlive)
-	{
-		TargetDarknessFactor = 0.f;
-	}
-	else
-	{
-		DarkZoneProbeTimer -= DeltaTime;
-		if (DarkZoneProbeTimer <= 0.f)
+		if (DarkZoneAmbientLight->IsVisible())
 		{
-			DarkZoneProbeTimer = 0.10f; // 10 Hz lightweight static-only probe
-			TargetDarknessFactor = ProbeLocalDarknessFactor();
+			DarkZoneAmbientLight->SetVisibility(false);
 		}
+		DarkZoneAmbientLight->SetIntensity(0.f);
 	}
-
-	CurrentDarknessFactor = FMath::FInterpTo(CurrentDarknessFactor, TargetDarknessFactor, DeltaTime, DarkZoneFadeSpeed);
-
-	const bool bShouldLight = (CurrentDarknessFactor > 0.015f);
-	if (DarkZoneAmbientLight->IsVisible() != bShouldLight)
-	{
-		DarkZoneAmbientLight->SetVisibility(bShouldLight);
-	}
-
-	if (bShouldLight)
-	{
-		DarkZoneAmbientLight->SetLightColor(DarkZoneLightColor);
-		DarkZoneAmbientLight->SetAttenuationRadius(DarkZoneLightRadius);
-		DarkZoneAmbientLight->SetIntensity(DarkZoneLightMaxIntensity * CurrentDarknessFactor);
-	}
+	CurrentDarknessFactor = 0.f;
+	TargetDarknessFactor = 0.f;
 }
 
 void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -1195,6 +1235,9 @@ void ATPS_Player::SetupPlayerInputComponent(UInputComponent* PlayerInputComponen
 	// Night Vision Goggles toggle (N key)
 	BindKeyAnyModifiers(EKeys::N, IE_Pressed, &ATPS_Player::ToggleNightVision);
 
+	// Tactical Armory Shop toggle (P key only — consumed so UE Editor NavMesh debug never fires!)
+	BindKeyAnyModifiers(EKeys::P, IE_Pressed, &ATPS_Player::ToggleArmory);
+
 	// PUBG-style Left/Right Lean (Q / E hold)
 	BindKeyAnyModifiers(EKeys::Q, IE_Pressed, &ATPS_Player::StartLeanLeft);
 	BindKeyAnyModifiers(EKeys::Q, IE_Released, &ATPS_Player::StopLeanLeft);
@@ -1237,16 +1280,153 @@ void ATPS_Player::ToggleNightVision()
 	TPSAOSFeel::PlayUIClick(GetWorld(), bNightVisionActive);
 }
 
+void ATPS_Player::ToggleArmory()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (ATPSAOSHUD* Hud = Cast<ATPSAOSHUD>(PC->GetHUD()))
+		{
+			Hud->ToggleArmoryFromInput();
+		}
+	}
+}
+
 bool ATPS_Player::IsEndCinematicLocked() const
 {
 	if (const UWorld* World = GetWorld())
 	{
 		if (const ATPSAOSGameState* GS = World->GetGameState<ATPSAOSGameState>())
 		{
-			return GS->IsMatchEndedOrCinematic();
+			if (GS->IsCombatDisabled())
+			{
+				return true;
+			}
+		}
+		if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			if (const ATPSAOSHUD* Hud = Cast<ATPSAOSHUD>(PC->GetHUD()))
+			{
+				if (Hud->IsArmoryOpen())
+				{
+					return true;
+				}
+			}
 		}
 	}
 	return false;
+}
+
+void ATPS_Player::UpdatePreBattleIntroAnim(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	USkeletalMeshComponent* SkelMesh = GetMesh();
+	if (World == nullptr || SkelMesh == nullptr)
+	{
+		return;
+	}
+
+	const ATPSAOSGameState* GS = World->GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr)
+	{
+		return;
+	}
+
+	if (!CachedIntroDefaultAnimClass.IsValid() && SkelMesh->AnimClass != nullptr)
+	{
+		CachedIntroDefaultAnimClass = SkelMesh->AnimClass;
+	}
+
+	// Hide crosshair/scope during Pre-Battle Intro
+	if (GS->IsPreBattleIntroActive())
+	{
+		if (crosshairUI != nullptr) crosshairUI->SetVisibility(ESlateVisibility::Hidden);
+		if (sniperUI != nullptr)    sniperUI->SetVisibility(ESlateVisibility::Hidden);
+
+		const float IntroElapsed = GS->GetPreBattleIntroElapsed();
+		// Subtle deterministic per-player stagger (0.0s or 0.24s) so squadmates don't move robotically in unison
+		const float PlayerStagger = (static_cast<float>(GetUniqueID() % 2)) * 0.24f;
+		const float RaiseStart = GS->IntroTiming.WeaponRaiseStart + PlayerStagger;
+
+		// Stage 1: Relaxed Idle (while Loading & during Introduction profile showcase)
+		if (IntroElapsed < RaiseStart)
+		{
+			if (IntroAnimStage != 1)
+			{
+				IntroAnimStage = 1;
+				if (UAnimSequence* RelaxedIdle = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle")))
+				{
+					SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+					SkelMesh->PlayAnimation(RelaxedIdle, true);
+					SkelMesh->SetPlayRate(0.92f);
+				}
+			}
+			return;
+		}
+
+		// Stage 2: Weapon Raise (MM_Rifle_Equip) -> transitions smoothly into Combat Ready Idle
+		if (IntroAnimStage < 2)
+		{
+			IntroAnimStage = 2;
+			float RaiseLen = 0.95f;
+			if (UAnimSequence* EquipAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Equip.MM_Rifle_Equip")))
+			{
+				RaiseLen = FMath::Clamp(EquipAnim->GetPlayLength(), 0.55f, 1.35f);
+				SkelMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+				SkelMesh->PlayAnimation(EquipAnim, false);
+				SkelMesh->SetPlayRate(1.0f);
+			}
+			IntroWeaponRaiseEndTime = RaiseStart + RaiseLen;
+
+			if (IsLocallyControlled())
+			{
+				TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Audio/Intro/S_Intro_WeaponRaise.S_Intro_WeaponRaise"), 0.72f, 0.98f, 1.04f);
+			}
+			else if (const APlayerController* LocalPC = World->GetFirstPlayerController())
+			{
+				if (const APawn* LocalPawn = LocalPC->GetPawn())
+				{
+					if (FVector::DistSquared(LocalPawn->GetActorLocation(), GetActorLocation()) < FMath::Square(900.f))
+					{
+						TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Audio/Intro/S_Intro_WeaponRaise.S_Intro_WeaponRaise"), 0.34f, 0.92f, 1.08f);
+					}
+				}
+			}
+			return;
+		}
+
+		// Stage 3: Restore normal Combat Ready Animation Blueprint once Weapon Raise finishes
+		if (IntroAnimStage == 2 && IntroElapsed >= IntroWeaponRaiseEndTime)
+		{
+			IntroAnimStage = 3;
+			SkelMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+			if (CachedIntroDefaultAnimClass.IsValid())
+			{
+				SkelMesh->SetAnimInstanceClass(CachedIntroDefaultAnimClass.Get());
+			}
+		}
+		return;
+	}
+
+	// Match is InProgress (or late joiner): guarantee normal AnimBP & crosshair are restored
+	if (IntroAnimStage == 1 || IntroAnimStage == 2)
+	{
+		IntroAnimStage = 3;
+		SkelMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+		if (CachedIntroDefaultAnimClass.IsValid())
+		{
+			SkelMesh->SetAnimInstanceClass(CachedIntroDefaultAnimClass.Get());
+		}
+		UpdateAimWidgets();
+	}
+	else if (IntroAnimStage == 3 && GS->MatchPhase == EMatchPhase::InProgress)
+	{
+		IntroAnimStage = 4;
+		UpdateAimWidgets();
+	}
 }
 
 void ATPS_Player::ForceResetForEndCinematic()
@@ -1331,6 +1511,10 @@ float ATPS_Player::TakeDamage(float DamageAmount, FDamageEvent const& DamageEven
 	{
 		return 0.f;
 	}
+	if (GetWorld() != nullptr && GetWorld()->GetTimeSeconds() < RespawnInvulnEndTime)
+	{
+		return 0.f;
+	}
 	const float Applied = playerStatComponent->ApplyDamage(DamageAmount, EventInstigator, DamageCauser);
 	if (Applied > 0.f)
 	{
@@ -1396,6 +1580,7 @@ void ATPS_Player::Multicast_OnRagdollDeath_Implementation(FVector_NetQuantize De
 	if (sniperMesh != nullptr) sniperMesh->SetVisibility(false, true);
 	if (AssaultRifleMesh != nullptr) AssaultRifleMesh->SetVisibility(false, true);
 	if (KnifeMesh != nullptr) KnifeMesh->SetVisibility(false, true);
+	if (ArmoryWeaponMesh.IsValid()) ArmoryWeaponMesh->SetVisibility(false, true);
 
 	// Differentiated death VFX by Headshot / Melee / Standard kill
 	const FVector FXPos = GetActorLocation() + FVector(0.f, 0.f, bHeadshotKill ? 68.f : 36.f);
@@ -1489,11 +1674,18 @@ void ATPS_Player::RespawnAt(const FTransform& SpawnTransform)
 		playerCombatComponent->RefillAllAmmo();
 	}
 
+	if (GetWorld() != nullptr)
+	{
+		RespawnInvulnEndTime = GetWorld()->GetTimeSeconds() + 1.0f;
+	}
+
 	Multicast_SetDeadVisuals(false);
 }
 
 void ATPS_Player::Multicast_SetDeadVisuals_Implementation(bool bDead)
 {
+	RespawnBlinkRemaining = bDead ? 0.f : 1.0f;
+
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
 		Capsule->SetCollisionEnabled(bDead ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
@@ -1558,9 +1750,13 @@ void ATPS_Player::UpdateAimWidgets()
 	const bool bShowScope = isAimming && (playerCombatComponent != nullptr) && playerCombatComponent->UsesSniperScope();
 	if (bShowScope)
 	{
-		if (sniperUI != nullptr && !sniperUI->IsInViewport())
+		if (sniperUI != nullptr)
 		{
-			sniperUI->AddToViewport();
+			if (!sniperUI->IsInViewport())
+			{
+				sniperUI->AddToViewport();
+			}
+			sniperUI->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		if (crosshairUI != nullptr)
 		{
@@ -1569,9 +1765,13 @@ void ATPS_Player::UpdateAimWidgets()
 	}
 	else
 	{
-		if (crosshairUI != nullptr && !crosshairUI->IsInViewport())
+		if (crosshairUI != nullptr)
 		{
-			crosshairUI->AddToViewport();
+			if (!crosshairUI->IsInViewport())
+			{
+				crosshairUI->AddToViewport();
+			}
+			crosshairUI->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		if (sniperUI != nullptr)
 		{

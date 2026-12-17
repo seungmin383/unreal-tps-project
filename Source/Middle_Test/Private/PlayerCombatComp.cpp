@@ -1,4 +1,4 @@
-#include "PlayerCombatComp.h"
+﻿#include "PlayerCombatComp.h"
 
 #include "BulletTracer.h"
 #include "CentralBoss.h"
@@ -9,6 +9,7 @@
 #include "TPS_Player.h"
 #include "TPSAOSFeel.h"
 #include "TPSAOSGameState.h"
+#include "TPSAOSPlayerState.h"
 #include "TeamInterface.h"
 #include "Camera/CameraComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -24,10 +25,30 @@ UPlayerCombatComp::UPlayerCombatComp()
 	PrimaryComponentTick.bCanEverTick = false;
 	SetIsReplicatedByDefault(true);
 
-	// Default 3-slot loadout: Slot 1 = AR, Slot 2 = Sniper, Slot 3 = Melee
-	WeaponSlots.Add(FWeaponData::MakeDefault(EWeaponType::AssaultRifle));
-	WeaponSlots.Add(FWeaponData::MakeDefault(EWeaponType::SniperRifle));
-	WeaponSlots.Add(FWeaponData::MakeDefault(EWeaponType::Melee));
+	// Default 3-slot loadout: Slot 1 = Empty (buy in Armory), Slot 2 = Secondary (M9 Pistol), Slot 3 = Melee (Combat Knife)
+	FWeaponData DefaultPrimary = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+	DefaultPrimary.WeaponName = FText::FromString(TEXT("주무기 없음"));
+	DefaultPrimary.BaseDamage = 0.f;
+	DefaultPrimary.MaxAmmo = 0;
+	WeaponSlots.Add(DefaultPrimary);
+
+	FWeaponData DefaultSidearm = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+	DefaultSidearm.WeaponName = FText::FromString(TEXT("M9 전술 권총"));
+	DefaultSidearm.BaseDamage = 22.f;
+	DefaultSidearm.RPM = 340.f;
+	DefaultSidearm.MaxAmmo = 15;
+	DefaultSidearm.ReloadTime = 1.25f;
+	DefaultSidearm.EffectiveRange = 2200.f;
+	DefaultSidearm.MaxRange = 6500.f;
+	DefaultSidearm.SpreadHalfAngleDeg = 0.65f;
+	DefaultSidearm.bIsAutomatic = false;
+	DefaultSidearm.bUsesSniperScope = false;
+	DefaultSidearm.AimFOV = 78.f;
+	WeaponSlots.Add(DefaultSidearm);
+
+	FWeaponData DefaultMelee = FWeaponData::MakeDefault(EWeaponType::Melee);
+	DefaultMelee.WeaponName = FText::FromString(TEXT("컴뱃 나이프"));
+	WeaponSlots.Add(DefaultMelee);
 }
 
 void UPlayerCombatComp::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -58,6 +79,12 @@ void UPlayerCombatComp::BeginPlay()
 		}
 	}
 
+	// Ensure default Slot 2 sidearm renders the custom Tripo M9 Pistol immediately
+	if (WeaponSlots.IsValidIndex(1) && WeaponSlots[1].WeaponMesh == nullptr)
+	{
+		WeaponSlots[1].WeaponMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Meshes/Weapons/SM_Weapon_Pistol_M9.SM_Weapon_Pistol_M9"));
+	}
+
 	ApplyActiveWeaponMesh();
 }
 
@@ -75,6 +102,12 @@ void UPlayerCombatComp::InitExtraWeaponMeshes(USkeletalMeshComponent* InAssaultR
 	ApplyActiveWeaponMesh();
 }
 
+void UPlayerCombatComp::InitArmoryWeaponMesh(UStaticMeshComponent* InArmoryMesh)
+{
+	OwnerArmoryWeaponMesh = InArmoryMesh;
+	ApplyActiveWeaponMesh();
+}
+
 float UPlayerCombatComp::GetEffectiveFireInterval(const FWeaponData& Weapon) const
 {
 	const float SpeedMult = (OwnerStatComp != nullptr) ? OwnerStatComp->GetAttackSpeedMultiplier() : 1.0f;
@@ -89,9 +122,19 @@ void UPlayerCombatComp::StartFire()
 	}
 	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			return;
+		}
+	}
+	if (OwnerCharacter != nullptr)
+	{
+		if (const ATPSAOSPlayerState* PS = OwnerCharacter->GetPlayerState<ATPSAOSPlayerState>())
+		{
+			if (PS->IsChannelingMedkit())
+			{
+				return;
+			}
 		}
 	}
 	bIsFiringHeld = true;
@@ -206,7 +249,7 @@ void UPlayerCombatComp::Server_PerformFire_Implementation(FVector_NetQuantize Tr
 	}
 	if (const ATPSAOSGameState* GS = GetWorld()->GetGameState<ATPSAOSGameState>())
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			return;
 		}
@@ -468,6 +511,12 @@ float UPlayerCombatComp::ComputeFalloffDamage(const FWeaponData& Weapon, float D
 FVector UPlayerCombatComp::GetMuzzleWorldLocation() const
 {
 	const FWeaponData Active = GetActiveWeaponData();
+	if (!Active.bIsMelee && OwnerArmoryWeaponMesh.IsValid() && OwnerArmoryWeaponMesh->IsVisible() && OwnerArmoryWeaponMesh->GetStaticMesh() != nullptr)
+	{
+		const FBox B = OwnerArmoryWeaponMesh->GetStaticMesh()->GetBoundingBox();
+		const FVector LocalMuzzle(0.f, B.Max.Y, FMath::Lerp(B.Min.Z, B.Max.Z, 0.72f));
+		return OwnerArmoryWeaponMesh->GetComponentTransform().TransformPosition(LocalMuzzle);
+	}
 	if (Active.WeaponType != EWeaponType::SniperRifle && !Active.bIsMelee && OwnerAssaultRifleMesh != nullptr && OwnerAssaultRifleMesh->IsVisible())
 	{
 		if (MuzzleSocketName != NAME_None && OwnerAssaultRifleMesh->DoesSocketExist(MuzzleSocketName))
@@ -792,9 +841,19 @@ void UPlayerCombatComp::FinishReload()
 	}
 }
 
+bool UPlayerCombatComp::IsWeaponSlotEmpty(int32 SlotIndex) const
+{
+	if (!WeaponSlots.IsValidIndex(SlotIndex))
+	{
+		return true;
+	}
+	const FWeaponData& W = WeaponSlots[SlotIndex];
+	return !W.bIsMelee && W.MaxAmmo <= 0;
+}
+
 void UPlayerCombatComp::SwitchWeaponSlot(int32 NewSlotIndex)
 {
-	if (!WeaponSlots.IsValidIndex(NewSlotIndex) || NewSlotIndex == ActiveSlotIndex)
+	if (!WeaponSlots.IsValidIndex(NewSlotIndex) || NewSlotIndex == ActiveSlotIndex || IsWeaponSlotEmpty(NewSlotIndex))
 	{
 		return;
 	}
@@ -812,7 +871,7 @@ void UPlayerCombatComp::SwitchWeaponSlot(int32 NewSlotIndex)
 
 void UPlayerCombatComp::Server_SwitchWeaponSlot_Implementation(int32 NewSlotIndex)
 {
-	if (!WeaponSlots.IsValidIndex(NewSlotIndex) || NewSlotIndex == ActiveSlotIndex)
+	if (!WeaponSlots.IsValidIndex(NewSlotIndex) || NewSlotIndex == ActiveSlotIndex || IsWeaponSlotEmpty(NewSlotIndex))
 	{
 		return;
 	}
@@ -853,6 +912,38 @@ void UPlayerCombatComp::RefillAllAmmo()
 	}
 	OnReloadStateChanged.Broadcast(false);
 	OnAmmoChanged.Broadcast(ActiveSlotIndex, GetCurrentAmmo(), GetMaxAmmo());
+}
+
+void UPlayerCombatComp::EquipArmoryWeapon(int32 SlotIndex, const FWeaponData& NewWeaponData)
+{
+	if (!WeaponSlots.IsValidIndex(SlotIndex))
+	{
+		return;
+	}
+	WeaponSlots[SlotIndex] = NewWeaponData;
+	if (GetOwner() != nullptr && GetOwner()->HasAuthority())
+	{
+		if (SlotAmmo.Num() < WeaponSlots.Num())
+		{
+			SlotAmmo.SetNum(WeaponSlots.Num());
+		}
+		SlotAmmo[SlotIndex] = NewWeaponData.MaxAmmo;
+		bIsReloading = false;
+		if (GetWorld() != nullptr)
+		{
+			GetWorld()->GetTimerManager().ClearTimer(ReloadTimerHandle);
+		}
+	}
+	if (ActiveSlotIndex == SlotIndex)
+	{
+		if (IsWeaponSlotEmpty(SlotIndex) && WeaponSlots.IsValidIndex(1) && !IsWeaponSlotEmpty(1))
+		{
+			ActiveSlotIndex = 1;
+		}
+		ApplyActiveWeaponMesh();
+		OnWeaponSwitched.Broadcast(ActiveSlotIndex, WeaponSlots[ActiveSlotIndex]);
+		OnAmmoChanged.Broadcast(ActiveSlotIndex, GetCurrentAmmo(), GetMaxAmmo());
+	}
 }
 
 FWeaponData UPlayerCombatComp::GetActiveWeaponData() const
@@ -901,9 +992,27 @@ void UPlayerCombatComp::ApplyActiveWeaponMesh()
 
 	const FWeaponData& Active = WeaponSlots[ActiveSlotIndex];
 	const bool bIsMelee = Active.bIsMelee || (Active.WeaponType == EWeaponType::Melee);
-	const bool bIsSniper = (Active.WeaponType == EWeaponType::SniperRifle);
-	const bool bIsRifle = !bIsMelee && !bIsSniper;
+	const bool bHasCustomMesh = !bIsMelee && (Active.WeaponMesh != nullptr) && OwnerArmoryWeaponMesh.IsValid();
+	const bool bIsSniper = !bIsMelee && !bHasCustomMesh && (Active.WeaponType == EWeaponType::SniperRifle);
+	const bool bIsRifle = !bIsMelee && !bHasCustomMesh && !bIsSniper;
 
+	if (OwnerArmoryWeaponMesh.IsValid())
+	{
+		if (bHasCustomMesh)
+		{
+			OwnerArmoryWeaponMesh->SetStaticMesh(Active.WeaponMesh);
+			// Sidearms (Slot 1) sit snugly inside the right palm; Primary rifles (Slot 0) sit at the rifle grip offset
+			const FVector GripLoc = (ActiveSlotIndex == 1)
+				? FVector(-5.f, 3.f, -1.5f)
+				: FVector(-14.f, 4.f, -2.f);
+			OwnerArmoryWeaponMesh->SetRelativeLocation(GripLoc);
+			OwnerArmoryWeaponMesh->SetVisibility(true, true);
+		}
+		else
+		{
+			OwnerArmoryWeaponMesh->SetVisibility(false, true);
+		}
+	}
 	if (OwnerAssaultRifleMesh != nullptr)
 	{
 		OwnerAssaultRifleMesh->SetVisibility(bIsRifle, true);
@@ -914,10 +1023,6 @@ void UPlayerCombatComp::ApplyActiveWeaponMesh()
 	}
 	if (OwnerWeaponMesh != nullptr)
 	{
-		if (Active.WeaponMesh != nullptr)
-		{
-			OwnerWeaponMesh->SetStaticMesh(Active.WeaponMesh);
-		}
 		// SniperMesh is shown only on Sniper slot (or as fallback if M4 mesh failed to load)
 		// Preserve Blueprint's configured RelativeScale3D (0.14) untouched
 		const bool bShowSniper = bIsSniper || (bIsRifle && OwnerAssaultRifleMesh == nullptr);

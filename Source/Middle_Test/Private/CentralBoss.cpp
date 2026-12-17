@@ -276,6 +276,61 @@ void ACentralBoss::Tick(float DeltaTime)
 		ApplyLocomotionAnim(bIsWalking);
 	}
 
+	if (bBossDeathDissolveActive)
+	{
+		BossDeathDissolveElapsed += DeltaTime;
+		if (USkeletalMeshComponent* SkMesh = GetMesh())
+		{
+			// 0.0 ~ 1.05s: Heavy mechanical collapse onto the arena floor
+			const float FallAlpha = FMath::InterpEaseIn(0.f, 1.f, FMath::Clamp(BossDeathDissolveElapsed / 1.05f, 0.f, 1.f), 2.3f);
+			const FRotator FallRot = BossMeshDefaultRelRot + FRotator(-76.f * FallAlpha, 0.f, 12.f * FallAlpha);
+			const FVector FallLoc = BossMeshDefaultRelLoc + FVector(0.f, 0.f, -55.f * FallAlpha);
+			SkMesh->SetRelativeLocationAndRotation(FallLoc, FallRot);
+
+			// 0.95 ~ 2.45s: Dissolve away with molten gold-orange energy edge
+			constexpr float DissolveStart = 0.95f;
+			constexpr float DissolveDur = 1.50f;
+			if (BossDeathDissolveElapsed >= DissolveStart)
+			{
+				if (!bBossDissolveApplied)
+				{
+					bBossDissolveApplied = true;
+					BossCachedOriginalMaterials.Reset();
+					const int32 NumMats = SkMesh->GetNumMaterials();
+					for (int32 i = 0; i < NumMats; ++i)
+					{
+						BossCachedOriginalMaterials.Add(SkMesh->GetMaterial(i));
+					}
+					if (UMaterialInterface* DissolveBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/Dissolve/M_DeathDissolve.M_DeathDissolve")))
+					{
+						if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(DissolveBase, this))
+						{
+							MID->SetVectorParameterValue(TEXT("BaseColorTint"), FLinearColor(0.12f, 0.13f, 0.16f, 1.f));
+							MID->SetVectorParameterValue(TEXT("EdgeColor"), FLinearColor(1.0f, 0.45f, 0.10f, 1.f));
+							MID->SetScalarParameterValue(TEXT("DissolveAmount"), 0.f);
+							for (int32 i = 0; i < NumMats; ++i)
+							{
+								SkMesh->SetMaterial(i, MID);
+							}
+							BossDeathDissolveMID = MID;
+						}
+					}
+				}
+				const float DissolveAlpha = FMath::Clamp((BossDeathDissolveElapsed - DissolveStart) / DissolveDur, 0.f, 1.f);
+				if (BossDeathDissolveMID.IsValid())
+				{
+					BossDeathDissolveMID->SetScalarParameterValue(TEXT("DissolveAmount"), DissolveAlpha);
+				}
+				if (DissolveAlpha >= 1.f)
+				{
+					SkMesh->SetVisibility(false, true);
+					bBossDeathDissolveActive = false;
+				}
+			}
+		}
+		return;
+	}
+
 	if (!HasAuthority() || GetWorld() == nullptr || !bIsAlive)
 	{
 		return;
@@ -1360,7 +1415,41 @@ void ACentralBoss::Multicast_SetBossActive_Implementation(bool bAliveVisible)
 	}
 	if (GetMesh() != nullptr)
 	{
-		GetMesh()->SetVisibility(bAliveVisible, true);
+		if (bAliveVisible)
+		{
+			bBossDeathDissolveActive = false;
+			bBossDissolveApplied = false;
+			if (bBossDeathTransformCached)
+			{
+				GetMesh()->SetRelativeLocationAndRotation(BossMeshDefaultRelLoc, BossMeshDefaultRelRot);
+			}
+			for (int32 i = 0; i < BossCachedOriginalMaterials.Num(); ++i)
+			{
+				if (BossCachedOriginalMaterials[i].IsValid())
+				{
+					GetMesh()->SetMaterial(i, BossCachedOriginalMaterials[i].Get());
+				}
+			}
+			BossCachedOriginalMaterials.Reset();
+			GetMesh()->SetVisibility(true, true);
+		}
+		else if (BossState == EBossState::DeadRespawning && GetMesh()->IsVisible())
+		{
+			GetMesh()->Stop();
+			if (!bBossDeathTransformCached)
+			{
+				bBossDeathTransformCached = true;
+				BossMeshDefaultRelLoc = GetMesh()->GetRelativeLocation();
+				BossMeshDefaultRelRot = GetMesh()->GetRelativeRotation();
+			}
+			bBossDeathDissolveActive = true;
+			bBossDissolveApplied = false;
+			BossDeathDissolveElapsed = 0.f;
+		}
+		else
+		{
+			GetMesh()->SetVisibility(false, true);
+		}
 	}
 	SyncOutlineStencil();
 

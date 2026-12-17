@@ -40,6 +40,8 @@ public:
 
 	void InitMinion(ETeamType InTeam, EMinionType InType, const TArray<FVector>& InWaypoints, bool bEmpoweredByBoss);
 	void ApplyDayNightScaling(float HPMultiplier, float AttackMultiplier);
+	void ApplyEMPStun(float DurationSeconds);
+	bool IsEMPStunned() const { return EMPStunRemaining > 0.f; }
 
 	UFUNCTION(BlueprintPure, Category = "Minion")
 	float GetCurrentHP() const { return CurrentHP; }
@@ -195,4 +197,13 @@ protected:
 	float BaseMaxHP = 120.f;
 	float BaseAttackDamage = 12.f;
 	bool bBaseStatsCached = false;
+
+	// Death collapse & M_DeathDissolve fade state
+	bool bDeathDissolveActive = false;
+	bool bDissolveMaterialApplied = false;
+	float DeathDissolveElapsed = 0.f;
+	FVector DeathMeshStartLoc = FVector::ZeroVector;
+	FRotator DeathMeshStartRot = FRotator::ZeroRotator;
+	TWeakObjectPtr<UMaterialInstanceDynamic> DeathDissolveMID;
+	float EMPStunRemaining = 0.f;
 };

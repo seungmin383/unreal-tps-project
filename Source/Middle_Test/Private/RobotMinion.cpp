@@ -612,6 +612,59 @@ void ARobotMinion::Tick(float DeltaTime)
 
 	// Throttle outline stencil sync (~2 Hz) instead of every frame
 	const float NowTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	if (bDeathDissolveActive)
+	{
+		DeathDissolveElapsed += DeltaTime;
+		if (USkeletalMeshComponent* SkMesh = GetMesh())
+		{
+			// 0.0 ~ 0.55s: Smooth mechanical collapse onto the ground
+			const float FallAlpha = FMath::InterpEaseIn(0.f, 1.f, FMath::Clamp(DeathDissolveElapsed / 0.55f, 0.f, 1.f), 2.2f);
+			const FRotator FallRot = DeathMeshStartRot + FRotator(-82.f * FallAlpha, 0.f, 14.f * FallAlpha);
+			const FVector FallLoc = DeathMeshStartLoc + FVector(0.f, 0.f, -24.f * FallAlpha);
+			SkMesh->SetRelativeLocationAndRotation(FallLoc, FallRot);
+
+			// 0.50 ~ 1.65s: Apply M_DeathDissolve and dissolve away cleanly
+			constexpr float DissolveStart = 0.50f;
+			constexpr float DissolveDur = 1.15f;
+			if (DeathDissolveElapsed >= DissolveStart)
+			{
+				if (!bDissolveMaterialApplied)
+				{
+					bDissolveMaterialApplied = true;
+					if (UMaterialInterface* DissolveBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/Dissolve/M_DeathDissolve.M_DeathDissolve")))
+					{
+						if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(DissolveBase, this))
+						{
+							const FLinearColor TeamEdge = (Team == ETeamType::Blue)
+								? FLinearColor(0.18f, 0.78f, 1.0f, 1.f)
+								: FLinearColor(1.0f, 0.24f, 0.14f, 1.f);
+							MID->SetVectorParameterValue(TEXT("BaseColorTint"), FLinearColor(0.13f, 0.15f, 0.18f, 1.f));
+							MID->SetVectorParameterValue(TEXT("EdgeColor"), TeamEdge);
+							MID->SetScalarParameterValue(TEXT("DissolveAmount"), 0.f);
+							const int32 NumMats = SkMesh->GetNumMaterials();
+							for (int32 i = 0; i < NumMats; ++i)
+							{
+								SkMesh->SetMaterial(i, MID);
+							}
+							DeathDissolveMID = MID;
+						}
+					}
+				}
+				const float DissolveAlpha = FMath::Clamp((DeathDissolveElapsed - DissolveStart) / DissolveDur, 0.f, 1.f);
+				if (DeathDissolveMID.IsValid())
+				{
+					DeathDissolveMID->SetScalarParameterValue(TEXT("DissolveAmount"), DissolveAlpha);
+				}
+				if (DissolveAlpha >= 1.f)
+				{
+					SkMesh->SetVisibility(false, true);
+					bDeathDissolveActive = false;
+				}
+			}
+		}
+		return;
+	}
+
 	if (FMath::Fmod(NowTime + static_cast<float>(GetUniqueID() % 10) * 0.05f, 0.5f) < DeltaTime)
 	{
 		SyncMinionOutlineStencil(GetMesh(), GetWorld(), Team, bIsDead);
@@ -622,9 +675,18 @@ void ARobotMinion::Tick(float DeltaTime)
 	{
 		return;
 	}
+	if (EMPStunRemaining > 0.f)
+	{
+		EMPStunRemaining = FMath::Max(0.f, EMPStunRemaining - DeltaTime);
+		if (AAIController* AICon = Cast<AAIController>(GetController()))
+		{
+			AICon->StopMovement();
+		}
+		return;
+	}
 	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			if (AAIController* AICon = Cast<AAIController>(GetController()))
 			{
@@ -1003,7 +1065,7 @@ float ARobotMinion::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	}
 	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			return 0.f;
 		}
@@ -1028,6 +1090,19 @@ float ARobotMinion::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	{
 		if (ATPS_Player* KillerPlayer = Cast<ATPS_Player>(EventInstigator ? EventInstigator->GetPawn() : DamageCauser))
 		{
+			if (TPSAOSTeamUtils::AreEnemies(this, KillerPlayer))
+			{
+				if (ATPSAOSPlayerState* KillerPS = KillerPlayer->GetPlayerState<ATPSAOSPlayerState>())
+				{
+					int32 CrReward = 20;
+					if (const ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+					{
+						CrReward = (MinionType == EMinionType::RangedSupport) ? GM->CreditRewards.RangedMinionKill
+							: ((MinionType == EMinionType::Siege) ? GM->CreditRewards.SiegeMinionKill : GM->CreditRewards.MeleeMinionKill);
+					}
+					KillerPS->AddCredits(CrReward);
+				}
+			}
 			FKillConfirmData Confirm;
 			Confirm.TargetType = EKillTargetType::Minion;
 			Confirm.VictimName = (MinionType == EMinionType::Siege) ? TEXT("SIEGE MINION") : TEXT("MINION");
@@ -1136,7 +1211,17 @@ void ARobotMinion::TriggerDeathExplosion()
 	}
 
 	Multicast_OnDeathExplosion();
-	SetLifeSpan(0.35f);
+	SetLifeSpan(2.15f);
+}
+
+void ARobotMinion::ApplyEMPStun(float DurationSeconds)
+{
+	if (!HasAuthority() || bIsDead || DurationSeconds <= 0.f) return;
+	EMPStunRemaining = FMath::Max(EMPStunRemaining, DurationSeconds);
+	if (AAIController* AICon = Cast<AAIController>(GetController()))
+	{
+		AICon->StopMovement();
+	}
 }
 
 void ARobotMinion::Multicast_OnDeathExplosion_Implementation()
@@ -1144,7 +1229,12 @@ void ARobotMinion::Multicast_OnDeathExplosion_Implementation()
 	if (USkeletalMeshComponent* SkMeshComp = GetMesh())
 	{
 		SkMeshComp->Stop();
-		SkMeshComp->SetVisibility(false, true);
+		SkMeshComp->SetRenderCustomDepth(false);
+		DeathMeshStartLoc = SkMeshComp->GetRelativeLocation();
+		DeathMeshStartRot = SkMeshComp->GetRelativeRotation();
+		bDeathDissolveActive = true;
+		bDissolveMaterialApplied = false;
+		DeathDissolveElapsed = 0.f;
 	}
 	if (StatusText != nullptr)
 	{

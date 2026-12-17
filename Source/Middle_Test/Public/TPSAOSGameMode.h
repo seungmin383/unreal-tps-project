@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "ArmoryTypes.h"
 #include "TPSAOSTypes.h"
 #include "TPSAOSGameMode.generated.h"
 
@@ -24,15 +25,25 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 
-	/** Match config */
+	/** Match config (dedicated 3D LobbyLevel now handles the lobby before traveling to BattleGround) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
-	bool bStartInLobby = true;
+	bool bStartInLobby = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
 	float PrepareDuration = 5.f;
 
+	/** Pre-Battle Introduction Cinematic settings */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|PreBattleIntro")
+	bool bEnablePreBattleIntro = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|PreBattleIntro")
+	float IntroLoadingGraceSeconds = 0.75f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|PreBattleIntro")
+	float IntroMaxLoadingTimeout = 3.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Config")
-	float MatchTimeLimit = 720.f; // 12 minutes
+	float MatchTimeLimit = 0.f; // 0 = no time limit (match ends on Core destruction)
 
 	/** Bot backfill when human matchmaking takes too long */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Bots")
@@ -46,6 +57,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
 	float MinionXPShareRadius = 2500.f; // 25m
+
+	/** Editable Credit Economy reward settings */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|Economy")
+	FCreditRewardConfig CreditRewards;
 
 	/** Kill XP ~= 1 standard minion wave (3 Melee * 12 + 3 Ranged * 12 = 72 XP) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Match|XP")
@@ -118,8 +133,15 @@ protected:
 	bool TryFindGround(const FVector& TargetXY, float FallbackZ, FVector& OutImpactPoint) const;
 	FVector SnapToGround(const FVector& TargetXY, float FallbackZ, float VerticalOffset) const;
 
+	void BeginPreBattleIntroduction();
+	void RebuildIntroRoster(class ATPSAOSGameState* GS);
+	void ArrangeSquadIntroFormation();
+
 protected:
 	float PrepareTimer = 0.f;
+	float IntroLoadingElapsed = 0.f;
+	bool bPreBattleIntroStarted = false;
+	float PassiveCreditAccum = 0.f;
 	float BotBackfillTimer = 0.f;
 	bool bBotBackfillDone = false;
 	int32 BlueTeamCount = 0;

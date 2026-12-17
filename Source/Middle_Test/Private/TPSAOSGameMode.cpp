@@ -1,8 +1,9 @@
-#include "TPSAOSGameMode.h"
+﻿#include "TPSAOSGameMode.h"
 
 #include "CentralBoss.h"
 #include "MinionSpawner.h"
 #include "NeutralRobot.h"
+#include "PlayerCombatComp.h"
 #include "PlayerStatComp.h"
 #include "ProductionCore.h"
 #include "TPSAOSGameState.h"
@@ -60,6 +61,27 @@ void ATPSAOSGameMode::BeginPlay()
 	{
 		StartMatchFlow();
 	}
+
+#if !UE_BUILD_SHIPPING
+	if (FParse::Param(FCommandLine::Get(), TEXT("TestEndCinematic")))
+	{
+		FTimerHandle TestCinematicHandle;
+		GetWorldTimerManager().SetTimer(TestCinematicHandle, FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
+			{
+				if (AProductionCore* Core = *It)
+				{
+					if (Core->Team == ETeamType::Red)
+					{
+						NotifyCoreDestroyed(Core);
+						break;
+					}
+				}
+			}
+		}), 10.0f, false);
+	}
+#endif
 }
 
 void ATPSAOSGameMode::PostLogin(APlayerController* NewPlayer)
@@ -84,6 +106,7 @@ void ATPSAOSGameMode::PostLogin(APlayerController* NewPlayer)
 	if (ATPSAOSPlayerState* PS = NewPlayer->GetPlayerState<ATPSAOSPlayerState>())
 	{
 		PS->SetTeam(AssignedTeam);
+		PS->ResetEconomyForMatch(CreditRewards.StartingCredits);
 	}
 
 	if (ATPS_Player* PlayerPawn = Cast<ATPS_Player>(NewPlayer->GetPawn()))
@@ -111,11 +134,147 @@ void ATPSAOSGameMode::StartMatchFlow()
 	}
 
 	PrepareTimer = PrepareDuration;
+	IntroLoadingElapsed = 0.f;
+	bPreBattleIntroStarted = false;
 	BotBackfillTimer = 0.f;
 	bBotBackfillDone = false;
-	GS->MatchPhase = EMatchPhase::Preparing;
 	GS->MatchElapsedTime = 0.f;
-	GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Match Preparing...")));
+
+	if (bEnablePreBattleIntro)
+	{
+		GS->IntroStartServerTime = -1.f;
+		GS->MatchPhase = EMatchPhase::Loading;
+	}
+	else
+	{
+		GS->MatchPhase = EMatchPhase::Preparing;
+		GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("Match Preparing...")));
+	}
+}
+
+void ATPSAOSGameMode::ArrangeSquadIntroFormation()
+{
+	if (GetWorld() == nullptr)
+	{
+		return;
+	}
+
+	// Arrange each team's players neatly side-by-side at their base facing battlefield center (0,0)
+	TArray<ATPS_Player*> BluePlayers;
+	TArray<ATPS_Player*> RedPlayers;
+	for (TActorIterator<ATPS_Player> It(GetWorld()); It; ++It)
+	{
+		ATPS_Player* P = *It;
+		if (P == nullptr) continue;
+		if (P->GetTeam_Implementation() == ETeamType::Blue) BluePlayers.Add(P);
+		else if (P->GetTeam_Implementation() == ETeamType::Red) RedPlayers.Add(P);
+	}
+
+	auto PlaceTeam = [&](const TArray<ATPS_Player*>& TeamList, ETeamType Team)
+	{
+		const FTransform BaseTM = FindTeamSpawnTransform(Team);
+		const FVector BaseLoc = BaseTM.GetLocation();
+		if (BaseLoc.IsNearlyZero()) return;
+
+		FVector ToCenter = (FVector::ZeroVector - BaseLoc);
+		ToCenter.Z = 0.f;
+		const FRotator FaceCenterRot = ToCenter.IsNearlyZero() ? BaseTM.GetRotation().Rotator() : ToCenter.Rotation();
+		const FVector RightVec = FRotationMatrix(FaceCenterRot).GetScaledAxis(EAxis::Y);
+
+		const int32 Count = TeamList.Num();
+		for (int32 i = 0; i < Count; ++i)
+		{
+			ATPS_Player* P = TeamList[i];
+			if (P == nullptr) continue;
+			const float LateralOffset = (Count <= 1) ? 0.f : ((i - (Count - 1) * 0.5f) * 190.f);
+			const FVector TargetLoc = SnapToGround(BaseLoc + RightVec * LateralOffset, BaseLoc.Z, 94.f);
+			P->SetActorLocationAndRotation(TargetLoc, FaceCenterRot, false, nullptr, ETeleportType::TeleportPhysics);
+			if (AController* Ctrl = P->GetController())
+			{
+				Ctrl->SetControlRotation(FaceCenterRot);
+			}
+		}
+	};
+
+	PlaceTeam(BluePlayers, ETeamType::Blue);
+	PlaceTeam(RedPlayers, ETeamType::Red);
+}
+
+void ATPSAOSGameMode::RebuildIntroRoster(ATPSAOSGameState* GS)
+{
+	if (GS == nullptr || GetWorld() == nullptr)
+	{
+		return;
+	}
+
+	GS->IntroRoster.Reset();
+	int32 BlueSlot = 0;
+	int32 RedSlot = 0;
+	int32 HumanCounter = 1;
+
+	// Collect all real participants (human players + real spawned AI bots)
+	for (TActorIterator<ATPS_Player> It(GetWorld()); It; ++It)
+	{
+		ATPS_Player* Pawn = *It;
+		if (Pawn == nullptr) continue;
+
+		const ETeamType Team = Pawn->GetTeam_Implementation();
+		if (Team != ETeamType::Blue && Team != ETeamType::Red) continue;
+
+		FIntroPlayerProfile Prof;
+		Prof.Team = Team;
+		Prof.TeamSlotIndex = (Team == ETeamType::Blue) ? BlueSlot++ : RedSlot++;
+
+		if (ATPSAOSPlayerState* PS = Pawn->GetPlayerState<ATPSAOSPlayerState>())
+		{
+			Prof.PlayerName = PS->GetPlayerName();
+			Prof.PlayerId = PS->GetPlayerId();
+			Prof.bIsBot = PS->IsABot() || (Pawn->GetController() != nullptr && Pawn->GetController()->IsA<ATPSBotAIController>());
+		}
+		else
+		{
+			Prof.bIsBot = (Pawn->GetController() != nullptr && Pawn->GetController()->IsA<ATPSBotAIController>());
+		}
+
+		if (Prof.PlayerName.IsEmpty())
+		{
+			Prof.PlayerName = Prof.bIsBot
+				? FString::Printf(TEXT("BOT_%s_%02d"), (Team == ETeamType::Blue) ? TEXT("BLUE") : TEXT("RED"), Prof.TeamSlotIndex + 1)
+				: FString::Printf(TEXT("OPERATOR_%02d"), HumanCounter++);
+		}
+
+		if (Pawn->playerCombatComponent != nullptr)
+		{
+			const FWeaponData ActiveWep = Pawn->playerCombatComponent->GetActiveWeaponData();
+			Prof.PrimaryWeapon = ActiveWep.WeaponType;
+			Prof.SecondaryWeapon = (ActiveWep.WeaponType == EWeaponType::SniperRifle)
+				? EWeaponType::AssaultRifle
+				: EWeaponType::SniperRifle;
+		}
+
+		GS->IntroRoster.Add(Prof);
+	}
+}
+
+void ATPSAOSGameMode::BeginPreBattleIntroduction()
+{
+	ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>();
+	if (GS == nullptr || bPreBattleIntroStarted)
+	{
+		return;
+	}
+
+	bPreBattleIntroStarted = true;
+	if (bEnableBotBackfill && !bBotBackfillDone)
+	{
+		FillEmptySlotsWithBots();
+	}
+	ArrangeSquadIntroFormation();
+	RebuildIntroRoster(GS);
+
+	GS->IntroStartServerTime = GS->GetServerWorldTimeSeconds();
+	GS->MatchPhase = EMatchPhase::Introduction;
+	GS->OnMatchPhaseChanged.Broadcast(GS->MatchPhase);
 }
 
 void ATPSAOSGameMode::StartMatchmaking()
@@ -317,8 +476,56 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 		return;
 	}
 
-	if (GS->MatchPhase == EMatchPhase::Preparing)
+	if (GS->MatchPhase == EMatchPhase::Loading)
 	{
+		IntroLoadingElapsed += DeltaTime;
+		// Verify all connected PlayerControllers have a spawned ATPS_Player & initialized PlayerState (with hard timeout fallback)
+		bool bAllReady = (GetNumPlayers() > 0);
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			const APlayerController* PC = It->Get();
+			if (PC == nullptr || Cast<ATPS_Player>(PC->GetPawn()) == nullptr || PC->GetPlayerState<ATPSAOSPlayerState>() == nullptr)
+			{
+				bAllReady = false;
+				break;
+			}
+		}
+
+		if ((bAllReady && IntroLoadingElapsed >= IntroLoadingGraceSeconds) || IntroLoadingElapsed >= IntroMaxLoadingTimeout)
+		{
+			BeginPreBattleIntroduction();
+		}
+		return;
+	}
+
+	if (GS->MatchPhase == EMatchPhase::Introduction || GS->MatchPhase == EMatchPhase::Preparing || GS->MatchPhase == EMatchPhase::Countdown)
+	{
+		if (bEnablePreBattleIntro && GS->IntroStartServerTime >= 0.f)
+		{
+			const float Elapsed = GS->GetPreBattleIntroElapsed();
+			const FPreBattleIntroTiming& T = GS->IntroTiming;
+
+			if (Elapsed >= T.BattleStartTime)
+			{
+				GS->MatchPhase = EMatchPhase::InProgress;
+				GS->MatchElapsedTime = 0.f;
+				GS->OnMatchPhaseChanged.Broadcast(GS->MatchPhase);
+				GS->Multicast_BroadcastAnnouncement(FText::FromString(TEXT("전투 시작!")));
+			}
+			else if (Elapsed >= T.CountdownStart && GS->MatchPhase != EMatchPhase::Countdown)
+			{
+				GS->MatchPhase = EMatchPhase::Countdown;
+				GS->OnMatchPhaseChanged.Broadcast(GS->MatchPhase);
+			}
+			else if (Elapsed >= T.WeaponRaiseStart && GS->MatchPhase == EMatchPhase::Introduction)
+			{
+				GS->MatchPhase = EMatchPhase::Preparing;
+				GS->OnMatchPhaseChanged.Broadcast(GS->MatchPhase);
+			}
+			return;
+		}
+
+		// Legacy Preparing fallback when Pre-Battle Intro is disabled
 		if (bEnableBotBackfill && !bBotBackfillDone)
 		{
 			BotBackfillTimer += DeltaTime;
@@ -352,6 +559,21 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 	}
 
 	GS->MatchElapsedTime += DeltaTime;
+
+	// Passive Credit income (2 CR/sec) ONLY while MatchPhase == InProgress
+	PassiveCreditAccum += CreditRewards.PassiveCreditsPerSecond * DeltaTime;
+	if (PassiveCreditAccum >= 1.f)
+	{
+		const int32 WholeCR = FMath::FloorToInt(PassiveCreditAccum);
+		PassiveCreditAccum -= static_cast<float>(WholeCR);
+		for (APlayerState* BasePS : GS->PlayerArray)
+		{
+			if (ATPSAOSPlayerState* PS = Cast<ATPSAOSPlayerState>(BasePS))
+			{
+				PS->AddCredits(WholeCR);
+			}
+		}
+	}
 
 	if (GS->BlueWaveBuffRemaining > 0.f)
 	{
@@ -388,7 +610,7 @@ void ATPSAOSGameMode::Tick(float DeltaTime)
 		UpdateCoreRatiosInGameState();
 	}
 
-	if (GS->MatchElapsedTime >= GS->MatchTimeLimit)
+	if (GS->MatchTimeLimit > 0.f && GS->MatchElapsedTime >= GS->MatchTimeLimit)
 	{
 		EvaluateTimeoutWinner();
 	}
@@ -478,6 +700,7 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 		if (KillerPS != nullptr)
 		{
 			KillerPS->AddKill();
+			KillerPS->AddCredits(CreditRewards.PlayerKill);
 			KillerPS->CurrentKillStreak++;
 			KillerName = !KillerPS->GetPlayerName().IsEmpty() ? KillerPS->GetPlayerName() : TEXT("PLAYER");
 			KillerTeam = KillerPS->Team;
@@ -580,6 +803,7 @@ void ATPSAOSGameMode::NotifyPlayerDied(ATPS_Player* DeadPlayer, AController* Kil
 			if (ATPSAOSPlayerState* AssistPS = AssistCtrl->GetPlayerState<ATPSAOSPlayerState>())
 			{
 				AssistPS->AddAssist();
+				AssistPS->AddCredits(CreditRewards.PlayerAssist);
 			}
 		}
 	}
@@ -620,6 +844,7 @@ void ATPSAOSGameMode::RespawnPlayer(ATPS_Player* Player)
 	if (ATPSAOSPlayerState* PS = Player->GetPlayerState<ATPSAOSPlayerState>())
 	{
 		PS->RespawnTimeRemaining = 0.f;
+		PS->ApplyOwnedWeaponsToPawn(Player);
 	}
 }
 
@@ -678,6 +903,20 @@ void ATPSAOSGameMode::NotifyTurretDestroyed(ATurretActor* DestroyedTurret)
 	}
 
 	const ETeamType DamagedTeam = DestroyedTurret->Team;
+	const ETeamType DestroyingTeam = (DamagedTeam == ETeamType::Blue) ? ETeamType::Red : ETeamType::Blue;
+	if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
+	{
+		for (APlayerState* BasePS : GS->PlayerArray)
+		{
+			if (ATPSAOSPlayerState* PS = Cast<ATPSAOSPlayerState>(BasePS))
+			{
+				if (PS->Team == DestroyingTeam)
+				{
+					PS->AddCredits(CreditRewards.TurretDestroyTeam);
+				}
+			}
+		}
+	}
 	const FString TeamStr = (DamagedTeam == ETeamType::Blue) ? TEXT("Blue") : TEXT("Red");
 
 	// Count total & destroyed turrets for this team
@@ -814,6 +1053,16 @@ void ATPSAOSGameMode::GrantBossReward(ETeamType WinningBossTeam)
 
 	if (ATPSAOSGameState* GS = GetGameState<ATPSAOSGameState>())
 	{
+		for (APlayerState* BasePS : GS->PlayerArray)
+		{
+			if (ATPSAOSPlayerState* PS = Cast<ATPSAOSPlayerState>(BasePS))
+			{
+				if (PS->Team == WinningBossTeam)
+				{
+					PS->AddCredits(CreditRewards.BossKillTeam);
+				}
+			}
+		}
 		if (WinningBossTeam == ETeamType::Blue)
 		{
 			GS->BlueWaveBuffRemaining = BossWaveBuffDuration;
@@ -880,11 +1129,40 @@ void ATPSAOSGameMode::EvaluateTimeoutWinner()
 		return;
 	}
 
+	auto TriggerTimeoutCinematicAndEnd = [&](ETeamType Winner, const FText& ReasonText)
+	{
+		if (GetWorld() != nullptr)
+		{
+			for (auto& Pair : PendingRespawns)
+			{
+				GetWorld()->GetTimerManager().ClearTimer(Pair.Value);
+			}
+			PendingRespawns.Empty();
+		}
+
+		// Trigger full core-destruction cinematic on the losing team's core (or Red core on draw)
+		const ETeamType LosingTeam = (Winner == ETeamType::Red) ? ETeamType::Blue : ETeamType::Red;
+		FVector CoreLoc = FVector::ZeroVector;
+		for (TActorIterator<AProductionCore> It(GetWorld()); It; ++It)
+		{
+			if (AProductionCore* Core = *It)
+			{
+				if (Core->Team == LosingTeam)
+				{
+					CoreLoc = Core->GetActorLocation();
+					break;
+				}
+			}
+		}
+		GS->TriggerCoreDestructionCinematic(LosingTeam, Winner, CoreLoc, CoreLoc + FVector(0.f, 0.f, 160.f));
+		EndMatchWithWinner(Winner, ReasonText);
+	};
+
 	// Design doc 14.3: 1) Core HP ratio, 2) Total remaining turret HP, 3) Draw
 	if (!FMath::IsNearlyEqual(GS->BlueCoreHPRatio, GS->RedCoreHPRatio, 0.001f))
 	{
 		const ETeamType Winner = (GS->BlueCoreHPRatio > GS->RedCoreHPRatio) ? ETeamType::Blue : ETeamType::Red;
-		EndMatchWithWinner(Winner, FText::FromString(TEXT("Time Up! Winner decided by Core HP.")));
+		TriggerTimeoutCinematicAndEnd(Winner, FText::FromString(TEXT("경기 시간 종료! 본진 체력 판정 승리")));
 		return;
 	}
 
@@ -911,11 +1189,11 @@ void ATPSAOSGameMode::EvaluateTimeoutWinner()
 	if (!FMath::IsNearlyEqual(BlueTurretHP, RedTurretHP, 0.1f))
 	{
 		const ETeamType Winner = (BlueTurretHP > RedTurretHP) ? ETeamType::Blue : ETeamType::Red;
-		EndMatchWithWinner(Winner, FText::FromString(TEXT("Time Up! Winner decided by Turret HP.")));
+		TriggerTimeoutCinematicAndEnd(Winner, FText::FromString(TEXT("경기 시간 종료! 포탑 체력 판정 승리")));
 	}
 	else
 	{
-		EndMatchWithWinner(ETeamType::None, FText::FromString(TEXT("Time Up! Match Draw.")));
+		TriggerTimeoutCinematicAndEnd(ETeamType::None, FText::FromString(TEXT("경기 시간 종료! 무승부")));
 	}
 }
 

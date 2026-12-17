@@ -6,7 +6,9 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "PlayerStatComp.h"
 #include "TPSAOSFeel.h"
+#include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
+#include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -311,6 +313,55 @@ void ANeutralRobot::Tick(float DeltaTime)
 		}
 	}
 
+	if (bDeathDissolveActive)
+	{
+		DeathDissolveElapsed += DeltaTime;
+		if (USkeletalMeshComponent* SkMesh = GetMesh())
+		{
+			if (DeathDissolveElapsed >= DeathDissolveStartDelay)
+			{
+				if (!bDissolveMaterialApplied)
+				{
+					bDissolveMaterialApplied = true;
+					CachedOriginalMaterials.Reset();
+					const int32 NumMats = SkMesh->GetNumMaterials();
+					for (int32 i = 0; i < NumMats; ++i)
+					{
+						CachedOriginalMaterials.Add(SkMesh->GetMaterial(i));
+					}
+					if (UMaterialInterface* DissolveBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/Dissolve/M_DeathDissolve.M_DeathDissolve")))
+					{
+						if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(DissolveBase, this))
+						{
+							const FLinearColor RoleEdge = (RobotType == ENeutralRobotType::Barrier)
+								? FLinearColor(0.15f, 0.75f, 1.0f, 1.f)
+								: FLinearColor(1.0f, 0.30f, 0.10f, 1.f);
+							MID->SetVectorParameterValue(TEXT("BaseColorTint"), FLinearColor(0.13f, 0.15f, 0.18f, 1.f));
+							MID->SetVectorParameterValue(TEXT("EdgeColor"), RoleEdge);
+							MID->SetScalarParameterValue(TEXT("DissolveAmount"), 0.f);
+							for (int32 i = 0; i < NumMats; ++i)
+							{
+								SkMesh->SetMaterial(i, MID);
+							}
+							DeathDissolveMID = MID;
+						}
+					}
+				}
+				const float DissolveAlpha = FMath::Clamp((DeathDissolveElapsed - DeathDissolveStartDelay) / 1.15f, 0.f, 1.f);
+				if (DeathDissolveMID.IsValid())
+				{
+					DeathDissolveMID->SetScalarParameterValue(TEXT("DissolveAmount"), DissolveAlpha);
+				}
+				if (DissolveAlpha >= 1.f)
+				{
+					bDeathDissolveActive = false;
+					HideDeadCampMesh();
+				}
+			}
+		}
+		return;
+	}
+
 	if (!HasAuthority() || bIsDead || GetWorld() == nullptr)
 	{
 		return;
@@ -340,7 +391,7 @@ void ANeutralRobot::Tick(float DeltaTime)
 	// Aggro nearby human players (throttled ~4 Hz instead of every frame)
 	if (const ATPSAOSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ATPSAOSGameState>() : nullptr)
 	{
-		if (GS->IsMatchEndedOrCinematic())
+		if (GS->IsCombatDisabled())
 		{
 			if (AAIController* AICon = Cast<AAIController>(GetController()))
 			{
@@ -493,6 +544,16 @@ float ANeutralRobot::TakeDamage(float DamageAmount, FDamageEvent const& DamageEv
 			KillerPlayer->playerStatComponent->AddXP(XPReward);
 			KillerPlayer->playerStatComponent->Heal(KillerHealAmount);
 
+			if (ATPSAOSPlayerState* KillerPS = KillerPlayer->GetPlayerState<ATPSAOSPlayerState>())
+			{
+				int32 CrReward = 120;
+				if (const ATPSAOSGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ATPSAOSGameMode>() : nullptr)
+				{
+					CrReward = (RobotType == ENeutralRobotType::Overload) ? GM->CreditRewards.OverloadRobotKill : GM->CreditRewards.BarrierRobotKill;
+				}
+				KillerPS->AddCredits(CrReward);
+			}
+
 			if (RobotType == ENeutralRobotType::Overload)
 			{
 				KillerPlayer->playerStatComponent->GrantOverloadBuff(BuffDuration);
@@ -586,6 +647,16 @@ void ANeutralRobot::Multicast_SetCampActive_Implementation(bool bActive)
 		GetMesh()->SetVisibility(bActive, true);
 		if (bActive)
 		{
+			bDeathDissolveActive = false;
+			bDissolveMaterialApplied = false;
+			for (int32 i = 0; i < CachedOriginalMaterials.Num(); ++i)
+			{
+				if (CachedOriginalMaterials[i].IsValid())
+				{
+					GetMesh()->SetMaterial(i, CachedOriginalMaterials[i].Get());
+				}
+			}
+			CachedOriginalMaterials.Reset();
 			ApplyLocomotionAnim(false);
 		}
 	}
@@ -662,17 +733,13 @@ void ANeutralRobot::Multicast_PlayDeathAnim_Implementation()
 				GetMesh()->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 				GetMesh()->PlayAnimation(DeathAnim, false);
 			}
-			else
-			{
-				GetMesh()->SetVisibility(false, true);
-				return;
-			}
 		}
 
-		if (GetWorld() != nullptr)
-		{
-			GetWorld()->GetTimerManager().SetTimer(DeathHideTimerHandle, this, &ANeutralRobot::HideDeadCampMesh, HideDelay, false);
-		}
+		// Begin dissolve right after death collapse animation settles
+		bDeathDissolveActive = true;
+		bDissolveMaterialApplied = false;
+		DeathDissolveElapsed = 0.f;
+		DeathDissolveStartDelay = FMath::Clamp(HideDelay * 0.55f, 0.75f, 1.45f);
 	}
 }
 
