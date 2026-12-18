@@ -28,6 +28,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	// =========================================================================
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::AssaultRifle;
 		AddWeapon(TEXT("W_AR_STD"), TEXT("M4 기본 돌격소총"),
 			TEXT("균형 잡힌 성능의 범용 돌격소총입니다. 중거리 교전에 안정적입니다."),
 			EArmoryCategory::PrimaryWeapon, 800, 0, W,
@@ -35,6 +36,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::SMG;
 		W.BaseDamage = 14.f; W.RPM = 920.f; W.MaxAmmo = 36; W.ReloadTime = 1.4f;
 		W.EffectiveRange = 2200.f; W.MaxRange = 6500.f; W.SpreadHalfAngleDeg = 1.45f; W.AimFOV = 76.f;
 		AddWeapon(TEXT("W_SMG_TAC"), TEXT("K-9 전술 기관단총"),
@@ -45,6 +47,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::Shotgun);
+		W.FeelProfile = EWeaponFeelProfile::Shotgun;
 		W.BaseDamage = 13.f; W.PelletCount = 8; W.RPM = 82.f; W.MaxAmmo = 6; W.ReloadTime = 2.4f;
 		W.EffectiveRange = 1250.f; W.MaxRange = 3600.f; W.SpreadHalfAngleDeg = 5.2f;
 		AddWeapon(TEXT("W_SHOTGUN"), TEXT("M88 브리처 산탄총"),
@@ -55,6 +58,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::HeavyRifle;
 		W.BaseDamage = 24.f; W.RPM = 520.f; W.MaxAmmo = 28; W.ReloadTime = 1.9f;
 		W.EffectiveRange = 5200.f; W.MaxRange = 14000.f; W.SpreadHalfAngleDeg = 0.55f; W.AimFOV = 66.f;
 		AddWeapon(TEXT("W_AR_HVY"), TEXT("MK-17 강화 돌격소총"),
@@ -65,6 +69,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::DMR;
 		W.BaseDamage = 46.f; W.RPM = 210.f; W.MaxAmmo = 14; W.ReloadTime = 2.1f; W.bIsAutomatic = false;
 		W.EffectiveRange = 7500.f; W.MaxRange = 24000.f; W.SpreadHalfAngleDeg = 0.2f; W.AimFOV = 56.f;
 		AddWeapon(TEXT("W_DMR_MARK"), TEXT("VX-7 지정사수소총"),
@@ -75,6 +80,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::SniperRifle);
+		W.FeelProfile = EWeaponFeelProfile::SniperRifle;
 		W.BaseDamage = 110.f; W.RPM = 42.f; W.MaxAmmo = 5; W.ReloadTime = 2.6f;
 		W.EffectiveRange = 12000.f; W.MaxRange = 40000.f; W.AimFOV = 38.f; W.bUsesSniperScope = true;
 		AddWeapon(TEXT("W_SNP_STD"), TEXT("M24 정밀 저격소총"),
@@ -84,6 +90,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::LMG;
 		W.BaseDamage = 20.f; W.RPM = 680.f; W.MaxAmmo = 75; W.ReloadTime = 3.2f;
 		W.EffectiveRange = 4500.f; W.MaxRange = 12500.f; W.SpreadHalfAngleDeg = 1.35f; W.AimFOV = 72.f;
 		AddWeapon(TEXT("W_LMG_SUPP"), TEXT("M249 SAW 경기관총"),
@@ -98,6 +105,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	// =========================================================================
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::LightPistol;
 		W.BaseDamage = 22.f; W.RPM = 340.f; W.MaxAmmo = 15; W.ReloadTime = 1.25f; W.bIsAutomatic = false;
 		W.EffectiveRange = 2200.f; W.MaxRange = 6500.f; W.SpreadHalfAngleDeg = 0.65f; W.AimFOV = 78.f;
 		AddWeapon(TEXT("W_PST_STD"), TEXT("M9 전술 권총"),
@@ -108,6 +116,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::HeavyHandgun;
 		W.BaseDamage = 48.f; W.RPM = 135.f; W.MaxAmmo = 6; W.ReloadTime = 1.6f; W.bIsAutomatic = false;
 		W.EffectiveRange = 3200.f; W.MaxRange = 9000.f; W.SpreadHalfAngleDeg = 0.35f; W.AimFOV = 72.f;
 		AddWeapon(TEXT("W_REV_HVY"), TEXT("매그넘 .50 리볼버"),
@@ -118,6 +127,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::MachinePistol;
 		W.BaseDamage = 13.f; W.RPM = 950.f; W.MaxAmmo = 28; W.ReloadTime = 1.3f; W.bIsAutomatic = true;
 		W.EffectiveRange = 1700.f; W.MaxRange = 5200.f; W.SpreadHalfAngleDeg = 1.75f; W.AimFOV = 78.f;
 		AddWeapon(TEXT("W_UZI_MICRO"), TEXT("마이크로 우지"),
@@ -128,6 +138,7 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 	}
 	{
 		FWeaponData W = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+		W.FeelProfile = EWeaponFeelProfile::HeavyHandgun;
 		W.BaseDamage = 58.f; W.RPM = 165.f; W.MaxAmmo = 7; W.ReloadTime = 1.65f; W.bIsAutomatic = false;
 		W.EffectiveRange = 3600.f; W.MaxRange = 10000.f; W.SpreadHalfAngleDeg = 0.28f; W.AimFOV = 70.f;
 		AddWeapon(TEXT("W_PST_HVY"), TEXT("DE-50 대구경 권총"),
@@ -176,13 +187,13 @@ static TArray<FArmoryCatalogItem> BuildArmoryCatalog()
 		TEXT("/Game/Meshes/Consumables/SM_Consumable_ShieldBattery.SM_Consumable_ShieldBattery"));
 
 	AddConsumable(TEXT("C_FRAG"), TEXT("세열 수류탄"),
-		TEXT("투척 후 폭발하여 반경 내 적에게 최대 80의 범위 피해를 입힙니다."),
-		EConsumableType::FragGrenade, 200, 2, 80.f, 1.4f, 0.f, 1.5f,
+		TEXT("투척 3초 후 폭발하여 반경 내 적에게 최대 80의 범위 피해를 입힙니다."),
+		EConsumableType::FragGrenade, 200, 2, 80.f, 3.0f, 0.f, 1.5f,
 		TEXT("/Game/UI/Armory/T_Armory_Icon_Frag.T_Armory_Icon_Frag"),
 		TEXT("/Game/Meshes/Consumables/SM_Consumable_FragGrenade.SM_Consumable_FragGrenade"));
 
 	AddConsumable(TEXT("C_SMOKE"), TEXT("연막탄"),
-		TEXT("10초간 짙은 연막을 전개하여 적 플레이어, 야간투시경, AI 시야를 차단합니다."),
+		TEXT("10초간 짙은 연막을 전개하여 일반 시야와 AI 시야를 차단합니다. (열화상 투시경 [N]으로 캐릭터 열원 탐지 가능)"),
 		EConsumableType::SmokeGrenade, 150, 2, 460.f, 10.f, 0.f, 1.5f,
 		TEXT("/Game/UI/Armory/T_Armory_Icon_Smoke.T_Armory_Icon_Smoke"),
 		TEXT("/Game/Meshes/Consumables/SM_Consumable_SmokeGrenade.SM_Consumable_SmokeGrenade"));

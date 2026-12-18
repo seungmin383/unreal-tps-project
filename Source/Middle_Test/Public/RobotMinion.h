@@ -146,6 +146,9 @@ protected:
 	UFUNCTION(NetMulticast, Reliable)
 	void Multicast_OnDeathExplosion();
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnEMPStunned(float DurationSeconds);
+
 	void TriggerDeathExplosion();
 
 	UFUNCTION()
@@ -206,4 +209,6 @@ protected:
 	FRotator DeathMeshStartRot = FRotator::ZeroRotator;
 	TWeakObjectPtr<UMaterialInstanceDynamic> DeathDissolveMID;
 	float EMPStunRemaining = 0.f;
+	float EMPVisualRemaining = 0.f;
+	float NextEMPSparkTime = 0.f;
 };

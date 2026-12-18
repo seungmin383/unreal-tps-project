@@ -111,6 +111,9 @@ public:
 	UFUNCTION(Client, Reliable)
 	void Client_NotifyArmoryResult(bool bSuccess, const FString& Message);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlayConsumableFeedback(FVector_NetQuantize Location, bool bIsShield, bool bCompleted, bool bCancelled);
+
 protected:
 	UFUNCTION()
 	void OnRep_EquippedWeapons();

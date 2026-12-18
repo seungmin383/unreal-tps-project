@@ -354,14 +354,14 @@ void ATPSAOSHUD::UpdateNightVisionPromptUI()
 		{
 			NightVisionPromptBox->SetBorderBackgroundColor(FLinearColor(0.02f, 0.12f, 0.04f, 0.65f));
 			NightVisionPromptText->SetColorAndOpacity(FLinearColor(0.35f, 1.0f, 0.45f, 0.92f));
-			NightVisionPromptText->SetText(FText::FromString(TEXT("야간 투시경 활성화됨  [N] 해제")));
+			NightVisionPromptText->SetText(FText::FromString(TEXT("야간·열화상 투시경 활성화됨  [N] 해제")));
 		}
 		else
 		{
 			const float Pulse = 0.72f + 0.28f * FMath::Sin(GetWorld()->GetTimeSeconds() * 4.5f);
 			NightVisionPromptBox->SetBorderBackgroundColor(FLinearColor(0.02f, 0.08f, 0.03f, 0.84f * Pulse));
 			NightVisionPromptText->SetColorAndOpacity(FLinearColor(0.30f, 1.0f, 0.45f, 1.0f));
-			NightVisionPromptText->SetText(FText::FromString(TEXT("N을 눌러서 야간 투시경을 활성화하세요")));
+			NightVisionPromptText->SetText(FText::FromString(TEXT("N을 눌러서 야간·열화상 투시경을 활성화하세요")));
 		}
 	}
 }
@@ -2450,6 +2450,21 @@ void ATPSAOSHUD::HandleKillConfirmed(const FKillConfirmData& ConfirmData)
 
 	const float Now = World->GetTimeSeconds();
 	TPSAOSFeel::PlayKillConfirmSound(World, ConfirmData);
+
+	// Crisp local kill-confirm tactile camera punch (skip for routine minions to avoid spam)
+	if (ConfirmData.TargetType != EKillTargetType::Minion)
+	{
+		if (APlayerController* PC = GetOwningPlayerController())
+		{
+			if (ATPS_Player* LocalPawn = Cast<ATPS_Player>(PC->GetPawn()))
+			{
+				const float PunchAmp = (ConfirmData.TargetType == EKillTargetType::CentralBoss || ConfirmData.bIsHeadshot)
+					? 0.28f
+					: ((ConfirmData.TargetType == EKillTargetType::Player || ConfirmData.TargetType == EKillTargetType::Turret) ? 0.20f : 0.14f);
+				LocalPawn->TriggerCameraShake(PunchAmp, 0.15f);
+			}
+		}
+	}
 
 	// 1) Differentiated Kill Hitmarker (Minion = subtle cyan-white mini-X; Player/Obj = bold crimson pop-X)
 	bKillHitmarkerMinion = (ConfirmData.TargetType == EKillTargetType::Minion);

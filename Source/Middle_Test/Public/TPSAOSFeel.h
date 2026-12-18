@@ -74,6 +74,8 @@ namespace TPSAOSFeel
 
 	// High-level combat & game-feel cues
 	void PlayWeaponFire(UWorld* World, EWeaponType WeaponType, const FVector& MuzzleLoc, const FRotator& MuzzleRot, bool bIsLocalPlayer);
+	void PlayWeaponFireProfile(UWorld* World, EWeaponFeelProfile Profile, const FVector& MuzzleLoc, const FRotator& MuzzleRot, bool bIsLocalPlayer, bool bLowAmmo = false);
+	void PlayDryFireClick(UWorld* World, const FVector& Location);
 	void PlayBulletImpact(UWorld* World, const FVector& ImpactLoc, const FVector& ImpactNormal, ETPSImpactSurface Surface);
 	void PlayMeleeSwing(UWorld* World, const FVector& Origin, const FRotator& FacingRot, bool bDidHit, const FVector& HitLoc);
 	void PlayHitMarkerSound(UWorld* World, bool bIsHeadshot, bool bIsKill = false);
@@ -81,6 +83,15 @@ namespace TPSAOSFeel
 	void PlayWeaponSwitchSound(UWorld* World, const FVector& Location);
 	void PlayFootstep(UWorld* World, const FVector& Location, bool bIsMetal, bool bIsSprinting);
 	void PlayDashSound(UWorld* World, const FVector& Location);
+	void PlaySlideSound(UWorld* World, const FVector& Location, const FRotator& FacingRot);
+	void PlayConsumableThrow(UWorld* World, const FVector& Location);
+	void PlayConsumableBounce(UWorld* World, const FVector& Location, float SpeedRatio = 1.0f);
+	void PlayFragExplosion(UWorld* World, const FVector& Location);
+	void PlayEMPDetonation(UWorld* World, const FVector& Location);
+	void PlayEMPStunShock(UWorld* World, const FVector& Location);
+	void PlayReconDestroyed(UWorld* World, const FVector& Location);
+	void PlayConsumableBuffFeedback(UWorld* World, const FVector& Location, bool bIsShield, bool bCompleted, bool bCancelled = false);
+	void TriggerNearbyCameraShake(UWorld* World, const FVector& Epicenter, float MaxRadius, float MaxIntensity, float Duration);
 	void PlayUIClick(UWorld* World, bool bConfirm = true);
 	void PlayStructureExplosion(UWorld* World, const FVector& Location, bool bIsCore);
 	void PlayRobotDestroyed(UWorld* World, const FVector& Location, bool bIsBoss);

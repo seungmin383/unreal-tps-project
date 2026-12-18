@@ -2,6 +2,7 @@
 
 #include "PlayerStatComp.h"
 #include "TPSAOSFeel.h"
+#include "TPS_Player.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -291,6 +292,14 @@ void UPlayerMovementComp::ApplySlideStart(const FVector& Direction)
 	CharMoveComp->MaxWalkSpeed = SlideInitialSpeed;
 
 	SetMoveState(EPlayerMoveState::Sliding);
+	TPSAOSFeel::PlaySlideSound(GetWorld(), OwnerCharacter->GetActorLocation(), ActiveSlideDirection.Rotation());
+	if (OwnerCharacter->IsLocallyControlled())
+	{
+		if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
+		{
+			TPSPlayer->TriggerCameraShake(0.14f, 0.14f);
+		}
+	}
 }
 
 void UPlayerMovementComp::ApplySlideEnd()
@@ -398,6 +407,13 @@ void UPlayerMovementComp::ApplyDashStart(const FVector& Direction)
 
 	SetMoveState(EPlayerMoveState::Dashing);
 	TPSAOSFeel::PlayDashSound(GetWorld(), OwnerCharacter->GetActorLocation());
+	if (OwnerCharacter->IsLocallyControlled())
+	{
+		if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
+		{
+			TPSPlayer->TriggerCameraShake(0.18f, 0.12f);
+		}
+	}
 }
 
 void UPlayerMovementComp::ApplyDashEnd()

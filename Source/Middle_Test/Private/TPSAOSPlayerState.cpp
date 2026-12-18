@@ -85,6 +85,7 @@ void ATPSAOSPlayerState::Tick(float DeltaTime)
 					const float HealAmt = OwnerPawn->playerStatComponent->GetMaxHP() * 0.30f;
 					OwnerPawn->playerStatComponent->Heal(HealAmt);
 				}
+				Multicast_PlayConsumableFeedback(OwnerPawn->GetActorLocation(), false, true, false);
 				Client_NotifyArmoryResult(true, TEXT("MEDKIT APPLIED (+30% HP)"));
 			}
 			ActiveMedkitSlotIndex = -1;
@@ -192,6 +193,13 @@ void ATPSAOSPlayerState::CancelMedkitChannel()
 	{
 		MedkitUseRemaining = 0.f;
 		ActiveMedkitSlotIndex = -1;
+		if (HasAuthority())
+		{
+			if (const APawn* OwnerPawn = GetPawn())
+			{
+				Multicast_PlayConsumableFeedback(OwnerPawn->GetActorLocation(), false, false, true);
+			}
+		}
 	}
 }
 
@@ -447,7 +455,7 @@ void ATPSAOSPlayerState::Server_UseConsumableSlot_Implementation(int32 SlotIndex
 		MedkitUseDuration = FMath::Max(0.5f, Item->UseTime);
 		MedkitUseRemaining = MedkitUseDuration;
 		ActiveMedkitSlotIndex = SlotIndex;
-		TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Audio/Armory/S_Consumable_Medkit.S_Consumable_Medkit"), Pawn->GetActorLocation(), ETPSAudioRange::Short, 0.8f, 0.98f, 1.04f);
+		Multicast_PlayConsumableFeedback(Pawn->GetActorLocation(), false, false, false);
 		return;
 	}
 
@@ -464,7 +472,7 @@ void ATPSAOSPlayerState::Server_UseConsumableSlot_Implementation(int32 SlotIndex
 		if (Slot.Count <= 0) Slot = FConsumableSlotData();
 		TempBatteryShield = Item->EffectValue;
 		TempBatteryShieldRemaining = Item->Duration;
-		TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Audio/Armory/S_Consumable_Shield.S_Consumable_Shield"), Pawn->GetActorLocation(), ETPSAudioRange::Short, 0.85f, 0.98f, 1.04f);
+		Multicast_PlayConsumableFeedback(Pawn->GetActorLocation(), true, true, false);
 		Client_NotifyArmoryResult(true, TEXT("SHIELD BATTERY ACTIVATED (+40)"));
 		return;
 	}
@@ -541,5 +549,21 @@ void ATPSAOSPlayerState::Client_NotifyArmoryResult_Implementation(bool bSuccess,
 			? TEXT("/Game/Audio/Armory/S_Armory_BuySuccess.S_Armory_BuySuccess")
 			: TEXT("/Game/Audio/Armory/S_Armory_BuyFail.S_Armory_BuyFail");
 		TPSAOSFeel::PlaySound2D(World, SfxPath, 0.72f, 0.98f, 1.03f);
+	}
+}
+
+void ATPSAOSPlayerState::Multicast_PlayConsumableFeedback_Implementation(FVector_NetQuantize Location, bool bIsShield, bool bCompleted, bool bCancelled)
+{
+	TPSAOSFeel::PlayConsumableBuffFeedback(GetWorld(), FVector(Location), bIsShield, bCompleted, bCancelled);
+	if (bCompleted && !bCancelled)
+	{
+		if (ATPS_Player* OwnerPawn = Cast<ATPS_Player>(GetPawn()))
+		{
+			OwnerPawn->TriggerConsumableBurstVFX(bIsShield);
+			if (bIsShield && OwnerPawn->IsLocallyControlled())
+			{
+				OwnerPawn->TriggerCameraShake(0.16f, 0.14f);
+			}
+		}
 	}
 }

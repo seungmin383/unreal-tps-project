@@ -326,4 +326,17 @@ protected:
 	void UpdateAllyOutlineStencils(float DeltaTime);
 	TWeakObjectPtr<class APostProcessVolume> AllyOutlinePPV;
 	float AllyOutlineUpdateTimer = 0.f;
+
+	// Local-only NVG + Thermal Vision PostProcess (toggled with N key via M_PP_NVGThermal)
+	void SetupNVGThermalPostProcess();
+	void UpdateNVGThermalVision(float DeltaTime);
+	TWeakObjectPtr<class APostProcessVolume> NVGThermalPPV;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* NVGThermalMID = nullptr;
+
+	// Local-only ambient sky fighter jet flybys (pure atmosphere, zero gameplay impact)
+	void UpdateAmbientFighterJets(float DeltaTime);
+	void SpawnAmbientFighterJetFlyby();
+	float NextAmbientJetTimer = -1.f;
 };

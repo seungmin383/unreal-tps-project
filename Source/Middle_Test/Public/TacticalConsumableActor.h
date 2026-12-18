@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "ArmoryTypes.h"
+#include "TeamInterface.h"
 #include "TacticalConsumableActor.generated.h"
 
 class UPointLightComponent;
@@ -14,12 +15,15 @@ class UStaticMeshComponent;
  * Frag Grenade, Smoke Grenade, EMP Grenade, and destructible Recon Sensor.
  */
 UCLASS()
-class MIDDLE_TEST_API ATacticalConsumableActor : public AActor
+class MIDDLE_TEST_API ATacticalConsumableActor : public AActor, public ITeamInterface
 {
 	GENERATED_BODY()
 
 public:
 	ATacticalConsumableActor();
+
+	virtual ETeamType GetTeam_Implementation() const override { return OwnerTeam; }
+	virtual bool IsAlive_Implementation() const override { return (ConsumableType == EConsumableType::ReconSensor) ? (SensorHP > 0.f) : !bEffectDeployed; }
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void BeginPlay() override;
@@ -52,6 +56,12 @@ protected:
 	void SetupVisualForType();
 	void DeployEffectServer();
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnThrown(FVector_NetQuantize Location);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnBounce(FVector_NetQuantize Location, float SpeedRatio);
+
 	UFUNCTION(NetMulticast, Reliable)
 	void Multicast_OnEffectDeployed(FVector_NetQuantize Location);
 
@@ -71,7 +81,31 @@ protected:
 	UStaticMeshComponent* SmokeCloudInner = nullptr;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* SmokePuffA = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* SmokePuffB = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* SmokePuffC = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* EffectDomeMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	UStaticMeshComponent* ShockwaveRingMesh = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UPointLightComponent* BeaconLight = nullptr;
+
+	UPROPERTY(Transient)
+	class UMaterialInstanceDynamic* SmokeMID = nullptr;
+
+	UPROPERTY(Transient)
+	class UMaterialInstanceDynamic* EffectDomeMID = nullptr;
+
+	UPROPERTY(Transient)
+	class UMaterialInstanceDynamic* ShockwaveRingMID = nullptr;
 
 	UPROPERTY(ReplicatedUsing = OnRep_ConsumableType)
 	EConsumableType ConsumableType = EConsumableType::None;
@@ -99,5 +133,11 @@ protected:
 	float FuseElapsed = 0.f;
 	float FuseDelay = 1.2f;
 	float DeployedElapsed = 0.f;
+	float LastBounceSoundTime = -10.f;
+	float NextSmokePuffTime = 0.f;
+	float NextReconPingTime = 2.8f;
+	float ReconPulseElapsed = 0.f;
+	float ShockwaveBaseRadius = 100.f;
+	float FlashLightDecay = 0.f;
 	TWeakObjectPtr<AController> InstigatorController;
 };

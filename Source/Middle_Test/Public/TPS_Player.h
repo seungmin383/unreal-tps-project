@@ -113,6 +113,38 @@ protected:
 	UPROPERTY(Transient)
 	UMaterialInstanceDynamic* BarrierAuraMID = nullptr;
 
+	UPROPERTY(Transient)
+	UStaticMeshComponent* ConsumableShieldMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ConsumableShieldMID = nullptr;
+
+	UPROPERTY(Transient)
+	UStaticMeshComponent* ConsumableHealRingMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ConsumableHealRingMID = nullptr;
+
+	UPROPERTY(Transient)
+	UStaticMeshComponent* ConsumableHealBaseRingMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ConsumableHealBaseRingMID = nullptr;
+
+	UPROPERTY(Transient)
+	UStaticMeshComponent* ConsumableHealColumnMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UStaticMeshComponent* ConsumableHealColumnInnerMesh = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ConsumableHealColumnMID = nullptr;
+
+	float ConsumableRingBaseRadius = 100.f;
+	float ConsumableBurstRemaining = 0.f;
+	float MedkitVisualFade = 0.f;
+	bool bConsumableBurstIsShield = false;
+
 	UPROPERTY(EditAnywhere, Category = "Effect")
 	class UParticleSystem* explosionEffect = nullptr;
 
@@ -274,8 +306,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Player|NightVision")
 	bool IsNightVisionActive() const { return bNightVisionActive; }
 
+	UFUNCTION(BlueprintPure, Category = "Player|NightVision")
+	float GetNightVisionAlpha() const { return NightVisionAlpha; }
+
 	UFUNCTION(BlueprintCallable, Category = "Player|Camera")
 	void TriggerCameraShake(float Intensity, float Duration);
+	void TriggerConsumableBurstVFX(bool bIsShield);
 	void TriggerDash();
 	void TriggerReload();
 	void SelectWeaponSlot1();

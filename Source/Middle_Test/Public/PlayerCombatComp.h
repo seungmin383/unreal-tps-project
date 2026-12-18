@@ -95,6 +95,9 @@ public:
 	void EquipArmoryWeapon(int32 SlotIndex, const FWeaponData& NewWeaponData);
 	bool IsWeaponSlotEmpty(int32 SlotIndex) const;
 
+	/** Triggers a hitmarker on the owning client for non-gun damage (e.g. Frag Grenade) */
+	void NotifyExternalHitMarker(float DamageDealt, bool bIsHeadshot = false);
+
 	UFUNCTION(BlueprintPure, Category = "Combat")
 	int32 GetActiveSlotIndex() const { return ActiveSlotIndex; }
 
@@ -131,7 +134,7 @@ protected:
 	void Server_SwitchWeaponSlot(int32 NewSlotIndex);
 
 	UFUNCTION(NetMulticast, Unreliable)
-	void Multicast_PlayFireVisuals(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType);
+	void Multicast_PlayFireVisuals(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType, EWeaponFeelProfile FeelProfile, bool bAnyHeadshot, bool bLowAmmo);
 
 	UFUNCTION(Client, Unreliable)
 	void Client_NotifyHitMarker(float DamageDealt, bool bIsHeadshot);
@@ -139,7 +142,7 @@ protected:
 	void ExecuteHitscanFire(const FWeaponData& Weapon, const FVector& Start, const FVector& Dir);
 	void ExecuteMeleeAttack(const FWeaponData& Weapon, const FVector& Start, const FVector& Dir);
 	FVector GetMuzzleWorldLocation() const;
-	void SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponType WeaponType) const;
+	void SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponFeelProfile FeelProfile) const;
 	float ComputeFalloffDamage(const FWeaponData& Weapon, float Distance, float RawDamage) const;
 	void FinishReload();
 	void ApplyActiveWeaponMesh();

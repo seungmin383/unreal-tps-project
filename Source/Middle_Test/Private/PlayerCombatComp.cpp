@@ -33,6 +33,7 @@ UPlayerCombatComp::UPlayerCombatComp()
 	WeaponSlots.Add(DefaultPrimary);
 
 	FWeaponData DefaultSidearm = FWeaponData::MakeDefault(EWeaponType::AssaultRifle);
+	DefaultSidearm.FeelProfile = EWeaponFeelProfile::LightPistol;
 	DefaultSidearm.WeaponName = FText::FromString(TEXT("M9 전술 권총"));
 	DefaultSidearm.BaseDamage = 22.f;
 	DefaultSidearm.RPM = 340.f;
@@ -169,6 +170,10 @@ void UPlayerCombatComp::FireOnce()
 	const FWeaponData Weapon = GetActiveWeaponData();
 	if (!Weapon.bIsMelee && GetCurrentAmmo() <= 0)
 	{
+		if (OwnerCharacter != nullptr)
+		{
+			TPSAOSFeel::PlayDryFireClick(GetWorld(), OwnerCharacter->GetActorLocation());
+		}
 		StartReload();
 		return;
 	}
@@ -221,6 +226,10 @@ void UPlayerCombatComp::FireAtDirection(const FVector& TraceStart, const FVector
 	const FWeaponData Weapon = GetActiveWeaponData();
 	if (!Weapon.bIsMelee && GetCurrentAmmo() <= 0)
 	{
+		if (OwnerCharacter != nullptr)
+		{
+			TPSAOSFeel::PlayDryFireClick(GetWorld(), OwnerCharacter->GetActorLocation());
+		}
 		StartReload();
 		return;
 	}
@@ -421,7 +430,9 @@ void UPlayerCombatComp::ExecuteHitscanFire(const FWeaponData& Weapon, const FVec
 		}
 	}
 
-	Multicast_PlayFireVisuals(ShotEndPoints, bAnyHit, Weapon.WeaponType);
+	const int32 RemainingAmmo = GetCurrentAmmo();
+	const bool bLowAmmo = (Weapon.MaxAmmo >= 5) && (RemainingAmmo <= FMath::Max(1, FMath::CeilToInt(Weapon.MaxAmmo * 0.22f)));
+	Multicast_PlayFireVisuals(ShotEndPoints, bAnyHit, Weapon.WeaponType, Weapon.FeelProfile, bAnyHeadshot, bLowAmmo);
 	if (TotalDamageDealt > 0.f)
 	{
 		Client_NotifyHitMarker(TotalDamageDealt, bAnyHeadshot);
@@ -487,7 +498,7 @@ void UPlayerCombatComp::ExecuteMeleeAttack(const FWeaponData& Weapon, const FVec
 
 	TArray<FVector_NetQuantize> MeleePoints;
 	MeleePoints.Add(ImpactPos);
-	Multicast_PlayFireVisuals(MeleePoints, DamagedActors.Num() > 0, EWeaponType::Melee);
+	Multicast_PlayFireVisuals(MeleePoints, DamagedActors.Num() > 0, EWeaponType::Melee, EWeaponFeelProfile::Melee, false, false);
 	if (TotalDamageDealt > 0.f)
 	{
 		Client_NotifyHitMarker(TotalDamageDealt, false);
@@ -547,7 +558,7 @@ FVector UPlayerCombatComp::GetMuzzleWorldLocation() const
 	return FVector::ZeroVector;
 }
 
-void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponType WeaponType) const
+void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& HitLocations, EWeaponFeelProfile FeelProfile) const
 {
 	UWorld* World = GetWorld();
 	if (World == nullptr || HitLocations.Num() == 0)
@@ -563,17 +574,61 @@ void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& Hi
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-	const bool bIsSniper = (WeaponType == EWeaponType::SniperRifle);
-	const bool bIsShotgun = (WeaponType == EWeaponType::Shotgun);
+	const bool bIsSniper = (FeelProfile == EWeaponFeelProfile::SniperRifle);
+	const bool bIsDMR = (FeelProfile == EWeaponFeelProfile::DMR);
+	const bool bIsShotgun = (FeelProfile == EWeaponFeelProfile::Shotgun);
+	const bool bIsHeavyHandgun = (FeelProfile == EWeaponFeelProfile::HeavyHandgun);
+	const bool bIsLMG = (FeelProfile == EWeaponFeelProfile::LMG);
+	const bool bIsCompact = (FeelProfile == EWeaponFeelProfile::SMG || FeelProfile == EWeaponFeelProfile::MachinePistol || FeelProfile == EWeaponFeelProfile::LightPistol);
 
-	const FLinearColor TracerCol = bIsSniper ? SniperTracerColor : RifleTracerColor;
-	const FLinearColor CoreCol = bIsSniper
-		? FLinearColor(0.88f, 0.98f, 1.0f, 1.0f)
-		: FLinearColor(1.0f, 0.96f, 0.86f, 1.0f);
+	FLinearColor TracerCol = RifleTracerColor;
+	FLinearColor CoreCol(1.0f, 0.96f, 0.86f, 1.0f);
+	float Radius = 2.2f;
+	float Emissive = 45.f;
+	float FlashDuration = 0.14f;
 
-	const float Radius = bIsSniper ? 3.0f : (bIsShotgun ? 1.6f : 2.2f);
-	const float Emissive = bIsSniper ? 65.f : (bIsShotgun ? 38.f : 45.f);
-	const float FlashDuration = bIsSniper ? 0.16f : (bIsShotgun ? 0.13f : 0.14f);
+	if (bIsSniper)
+	{
+		TracerCol = SniperTracerColor;
+		CoreCol = FLinearColor(0.88f, 0.98f, 1.0f, 1.0f);
+		Radius = 3.0f;
+		Emissive = 65.f;
+		FlashDuration = 0.16f;
+	}
+	else if (bIsDMR)
+	{
+		TracerCol = FLinearColor(0.55f, 0.90f, 1.0f, 1.0f);
+		CoreCol = FLinearColor(0.94f, 0.99f, 1.0f, 1.0f);
+		Radius = 2.4f;
+		Emissive = 54.f;
+		FlashDuration = 0.15f;
+	}
+	else if (bIsHeavyHandgun)
+	{
+		TracerCol = FLinearColor(1.0f, 0.72f, 0.22f, 1.0f);
+		Radius = 2.5f;
+		Emissive = 54.f;
+		FlashDuration = 0.15f;
+	}
+	else if (bIsLMG)
+	{
+		TracerCol = FLinearColor(1.0f, 0.48f, 0.12f, 1.0f);
+		Radius = 2.35f;
+		Emissive = 48.f;
+		FlashDuration = 0.14f;
+	}
+	else if (bIsShotgun)
+	{
+		Radius = 1.6f;
+		Emissive = 38.f;
+		FlashDuration = 0.13f;
+	}
+	else if (bIsCompact)
+	{
+		Radius = 1.55f;
+		Emissive = 35.f;
+		FlashDuration = 0.11f;
+	}
 
 	for (int32 i = 0; i < HitLocations.Num(); ++i)
 	{
@@ -608,8 +663,8 @@ void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& Hi
 			);
 		}
 
-		// Sniper shots also leave a subtle lingering ionized vapor line that smoothly fades out
-		if (bIsSniper)
+		// Sniper and DMR shots leave a subtle lingering ionized vapor line that smoothly fades out
+		if (bIsSniper || bIsDMR)
 		{
 			if (ABulletTracer* Vapor = World->SpawnActor<ABulletTracer>(ABulletTracer::StaticClass(), StartLoc, FRotator::ZeroRotator, SpawnParams))
 			{
@@ -620,9 +675,9 @@ void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& Hi
 					FLinearColor(0.75f, 0.94f, 1.0f, 1.0f),
 					60000.f,
 					1000.f,
-					1.6f,
-					16.f,
-					0.55f,
+					bIsSniper ? 1.6f : 1.15f,
+					bIsSniper ? 16.f : 11.f,
+					bIsSniper ? 0.55f : 0.28f,
 					true,
 					false
 				);
@@ -631,7 +686,7 @@ void UPlayerCombatComp::SpawnBulletTracers(const TArray<FVector_NetQuantize>& Hi
 	}
 }
 
-void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType)
+void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FVector_NetQuantize>& HitLocations, bool bDidHit, EWeaponType WeaponType, EWeaponFeelProfile FeelProfile, bool bAnyHeadshot, bool bLowAmmo)
 {
 	UWorld* World = GetWorld();
 	if (OwnerCharacter != nullptr && OwnerCharacter->GetMesh() != nullptr)
@@ -665,46 +720,62 @@ void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FV
 		{
 			if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
 			{
-				TPSPlayer->TriggerCameraShake(bDidHit ? 0.42f : 0.16f, bDidHit ? 0.16f : 0.10f);
+				TPSPlayer->TriggerCameraShake(bDidHit ? 0.45f : 0.16f, bDidHit ? 0.16f : 0.10f);
 			}
 		}
 		return;
 	}
 
-	// Firearm muzzle flash + spatial gunfire audio
-	TPSAOSFeel::PlayWeaponFire(World, WeaponType, MuzzleLoc, FacingRot, bIsLocal);
+	// Per-weapon firearm muzzle flash + layered spatial gunfire audio
+	TPSAOSFeel::PlayWeaponFireProfile(World, FeelProfile, MuzzleLoc, FacingRot, bIsLocal, bLowAmmo);
 
-	// Crisp weapon recoil & subtle camera shake for local shooter
+	// Crisp per-weapon recoil & camera shake for local shooter
 	if (bIsLocal)
 	{
 		if (ATPS_Player* TPSPlayer = Cast<ATPS_Player>(OwnerCharacter))
 		{
 			const bool bAiming = TPSPlayer->IsAiming();
 			const float AimScale = bAiming ? 0.65f : 1.0f;
-			if (WeaponType == EWeaponType::SniperRifle)
+
+			float ShakeIntensity = 0.14f;
+			float ShakeDur = 0.08f;
+			float PitchKick = -0.26f;
+			float YawRange = 0.10f;
+
+			switch (FeelProfile)
 			{
-				TPSPlayer->TriggerCameraShake(0.55f * AimScale, 0.22f);
-				TPSPlayer->AddControllerPitchInput(-1.15f * AimScale);
-				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.22f, 0.22f) * AimScale);
+			case EWeaponFeelProfile::SniperRifle:
+				ShakeIntensity = 0.58f; ShakeDur = 0.22f; PitchKick = -1.20f; YawRange = 0.22f; break;
+			case EWeaponFeelProfile::Shotgun:
+				ShakeIntensity = 0.52f; ShakeDur = 0.19f; PitchKick = -1.00f; YawRange = 0.30f; break;
+			case EWeaponFeelProfile::HeavyHandgun:
+				ShakeIntensity = 0.42f; ShakeDur = 0.16f; PitchKick = -0.82f; YawRange = 0.20f; break;
+			case EWeaponFeelProfile::DMR:
+				ShakeIntensity = 0.30f; ShakeDur = 0.13f; PitchKick = -0.58f; YawRange = 0.14f; break;
+			case EWeaponFeelProfile::HeavyRifle:
+				ShakeIntensity = 0.21f; ShakeDur = 0.10f; PitchKick = -0.36f; YawRange = 0.13f; break;
+			case EWeaponFeelProfile::LMG:
+				ShakeIntensity = 0.20f; ShakeDur = 0.10f; PitchKick = -0.30f; YawRange = 0.18f; break;
+			case EWeaponFeelProfile::LightPistol:
+				ShakeIntensity = 0.15f; ShakeDur = 0.08f; PitchKick = -0.28f; YawRange = 0.09f; break;
+			case EWeaponFeelProfile::SMG:
+				ShakeIntensity = 0.10f; ShakeDur = 0.07f; PitchKick = -0.18f; YawRange = 0.12f; break;
+			case EWeaponFeelProfile::MachinePistol:
+				ShakeIntensity = 0.11f; ShakeDur = 0.07f; PitchKick = -0.20f; YawRange = 0.16f; break;
+			case EWeaponFeelProfile::AssaultRifle:
+			default:
+				ShakeIntensity = 0.14f; ShakeDur = 0.08f; PitchKick = -0.26f; YawRange = 0.10f; break;
 			}
-			else if (WeaponType == EWeaponType::Shotgun)
-			{
-				TPSPlayer->TriggerCameraShake(0.48f * AimScale, 0.18f);
-				TPSPlayer->AddControllerPitchInput(-0.95f * AimScale);
-				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.28f, 0.28f) * AimScale);
-			}
-			else // AssaultRifle
-			{
-				TPSPlayer->TriggerCameraShake(0.14f * AimScale, 0.08f);
-				TPSPlayer->AddControllerPitchInput(-0.26f * AimScale);
-				TPSPlayer->AddControllerYawInput(FMath::FRandRange(-0.10f, 0.10f) * AimScale);
-			}
+
+			TPSPlayer->TriggerCameraShake(ShakeIntensity * AimScale, ShakeDur);
+			TPSPlayer->AddControllerPitchInput(PitchKick * AimScale);
+			TPSPlayer->AddControllerYawInput(FMath::FRandRange(-YawRange, YawRange) * AimScale);
 		}
 	}
 
 	if (bEnableBulletTracers)
 	{
-		SpawnBulletTracers(HitLocations, WeaponType);
+		SpawnBulletTracers(HitLocations, FeelProfile);
 	}
 
 	// Surface/target-aware impact VFX & SFX (capped at 4 impacts per shot for Niagara/Cascade budget)
@@ -730,7 +801,9 @@ void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FV
 					const FString ClassName = HitAct->GetClass()->GetName();
 					if (HitAct->IsA<ACharacter>() || ClassName.Contains(TEXT("Minion")) || ClassName.Contains(TEXT("Boss")) || ClassName.Contains(TEXT("NeutralRobot")))
 					{
-						Surface = ETPSImpactSurface::EnemyBody;
+						Surface = (bAnyHeadshot && i == 0 && HitAct->IsA<ACharacter>())
+							? ETPSImpactSurface::EnemyHeadshot
+							: ETPSImpactSurface::EnemyBody;
 					}
 					else if (ClassName.Contains(TEXT("Turret")) || ClassName.Contains(TEXT("ProductionCore")))
 					{
@@ -761,6 +834,14 @@ void UPlayerCombatComp::Multicast_PlayFireVisuals_Implementation(const TArray<FV
 				UGameplayStatics::SpawnEmitterAtLocation(World, ImpactEffect, ImpactLoc);
 			}
 		}
+	}
+}
+
+void UPlayerCombatComp::NotifyExternalHitMarker(float DamageDealt, bool bIsHeadshot)
+{
+	if (GetOwner() != nullptr && GetOwner()->HasAuthority() && DamageDealt > 0.f)
+	{
+		Client_NotifyHitMarker(DamageDealt, bIsHeadshot);
 	}
 }
 

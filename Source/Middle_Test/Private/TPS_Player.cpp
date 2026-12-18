@@ -12,6 +12,7 @@
 #include "TPSAOSGameMode.h"
 #include "TPSAOSGameState.h"
 #include "TPSAOSHUD.h"
+#include "TPSAOSPlayerState.h"
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -987,6 +988,224 @@ void ATPS_Player::UpdateBuffAuraEffects(float DeltaTime)
 	{
 		BarrierAuraLight->SetVisibility(false);
 	}
+
+	// =========================================================================
+	// Tactical Consumable 3D VFX (Medkit emerald heal ring & Shield Battery hex shell)
+	// =========================================================================
+	const ATPSAOSPlayerState* AOSPS = GetPlayerState<ATPSAOSPlayerState>();
+	const bool bMedkitChanneling = bAlive && (AOSPS != nullptr && AOSPS->IsChannelingMedkit());
+	const bool bBatteryShieldActive = bAlive && (AOSPS != nullptr && AOSPS->TempBatteryShield > 0.5f && AOSPS->TempBatteryShieldRemaining > 0.f);
+
+	if (ConsumableBurstRemaining > 0.f)
+	{
+		ConsumableBurstRemaining = FMath::Max(0.f, ConsumableBurstRemaining - DeltaTime);
+	}
+
+	// Lazy-create Hex Shield Shell mesh on demand
+	if ((bBatteryShieldActive || (ConsumableBurstRemaining > 0.f && bConsumableBurstIsShield)) && ConsumableShieldMesh == nullptr && GetRootComponent() != nullptr)
+	{
+		ConsumableShieldMesh = NewObject<UStaticMeshComponent>(this, TEXT("ConsumableShieldMesh"));
+		if (ConsumableShieldMesh != nullptr)
+		{
+			ConsumableShieldMesh->SetupAttachment(GetRootComponent());
+			ConsumableShieldMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ConsumableShieldMesh->SetCastShadow(false);
+			ConsumableShieldMesh->SetReceivesDecals(false);
+			if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
+			{
+				ConsumableShieldMesh->SetStaticMesh(SphereMesh);
+			}
+			if (UMaterialInterface* HexMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Asset/Turret/M_TurretHexShield.M_TurretHexShield")))
+			{
+				ConsumableShieldMID = UMaterialInstanceDynamic::Create(HexMat, this);
+				ConsumableShieldMesh->SetMaterial(0, ConsumableShieldMID);
+			}
+			ConsumableShieldMesh->SetRelativeLocation(FVector(0.f, 0.f, 8.f));
+			ConsumableShieldMesh->RegisterComponent();
+		}
+	}
+
+	if (ConsumableShieldMesh != nullptr)
+	{
+		const bool bShowShield = bAlive && (bBatteryShieldActive || (ConsumableBurstRemaining > 0.f && bConsumableBurstIsShield));
+		ConsumableShieldMesh->SetVisibility(bShowShield);
+		if (bShowShield)
+		{
+			const float BurstAlpha = (bConsumableBurstIsShield && ConsumableBurstRemaining > 0.f)
+				? FMath::Clamp(ConsumableBurstRemaining / 0.55f, 0.f, 1.f)
+				: 0.f;
+			const float Pulse = 0.5f + 0.5f * FMath::Sin(TimeSec * 4.5f);
+			const float ScaleBase = FMath::Lerp(1.62f, 1.88f, BurstAlpha);
+			ConsumableShieldMesh->SetRelativeScale3D(FVector(ScaleBase, ScaleBase, ScaleBase * 1.24f));
+			ConsumableShieldMesh->AddLocalRotation(FRotator(0.f, 22.f * DeltaTime, 0.f));
+			if (ConsumableShieldMID != nullptr)
+			{
+				ConsumableShieldMID->SetVectorParameterValue(TEXT("ShieldColor"), FLinearColor(0.10f, 0.86f, 1.0f, 1.0f));
+				ConsumableShieldMID->SetScalarParameterValue(TEXT("ShieldOpacity"), FMath::Lerp(0.24f + Pulse * 0.08f, 0.82f, BurstAlpha));
+				ConsumableShieldMID->SetScalarParameterValue(TEXT("EmissiveBoost"), FMath::Lerp(2.4f + Pulse * 0.8f, 7.5f, BurstAlpha));
+			}
+		}
+	}
+
+	// Lazy-create Shield/Heal Burst Ring mesh on demand (for completion burst wave)
+	if (ConsumableBurstRemaining > 0.f && ConsumableHealRingMesh == nullptr && GetRootComponent() != nullptr)
+	{
+		ConsumableHealRingMesh = NewObject<UStaticMeshComponent>(this, TEXT("ConsumableHealRingMesh"));
+		if (ConsumableHealRingMesh != nullptr)
+		{
+			ConsumableHealRingMesh->SetupAttachment(GetRootComponent());
+			ConsumableHealRingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			ConsumableHealRingMesh->SetCastShadow(false);
+			ConsumableHealRingMesh->SetReceivesDecals(false);
+			if (UStaticMesh* RingMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Asset/Boss/VFX/SM_Boss_ShockwaveRing.SM_Boss_ShockwaveRing")))
+			{
+				ConsumableHealRingMesh->SetStaticMesh(RingMesh);
+				const FVector Ext = RingMesh->GetBoundingBox().GetExtent();
+				ConsumableRingBaseRadius = FMath::Max(25.f, FMath::Max(Ext.X, Ext.Y));
+			}
+			if (UMaterialInterface* PulseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/VFX/Consumables/M_VFX_ReconPulse.M_VFX_ReconPulse")))
+			{
+				ConsumableHealRingMID = UMaterialInstanceDynamic::Create(PulseMat, this);
+				ConsumableHealRingMesh->SetMaterial(0, ConsumableHealRingMID);
+			}
+			ConsumableHealRingMesh->RegisterComponent();
+		}
+	}
+
+	if (ConsumableHealRingMesh != nullptr)
+	{
+		const bool bShowBurstRing = bAlive && (ConsumableBurstRemaining > 0.f);
+		ConsumableHealRingMesh->SetVisibility(bShowBurstRing);
+		if (bShowBurstRing && ConsumableHealRingMID != nullptr)
+		{
+			const float T = 1.f - FMath::Clamp(ConsumableBurstRemaining / 0.55f, 0.f, 1.f);
+			const float R = FMath::Lerp(65.f, 220.f, FMath::InterpEaseOut(0.f, 1.f, T, 2.0f));
+			const float SXY = R / FMath::Max(25.f, ConsumableRingBaseRadius);
+			ConsumableHealRingMesh->SetRelativeLocation(FVector(0.f, 0.f, FMath::Lerp(-78.f, 20.f, T)));
+			ConsumableHealRingMesh->SetRelativeScale3D(FVector(SXY, SXY, FMath::Lerp(1.5f, 0.45f, T)));
+			ConsumableHealRingMID->SetVectorParameterValue(TEXT("ColorTint"), bConsumableBurstIsShield
+				? FLinearColor(0.12f, 0.88f, 1.0f, 1.0f)
+				: FLinearColor(0.06f, 1.0f, 0.40f, 1.0f));
+			ConsumableHealRingMID->SetScalarParameterValue(TEXT("EmissiveBoost"), 14.f);
+			ConsumableHealRingMID->SetScalarParameterValue(TEXT("FadeAlpha"), FMath::Square(1.f - T));
+		}
+	}
+
+	// =========================================================================
+	// Medkit Signature Healing Field:
+	//   - Bright neon emerald base glow ring at feet
+	//   - Dual concentric vertical cylinder columns with rising '+' crosses & soft light rays
+	// =========================================================================
+	const bool bMedkitBurst = (!bConsumableBurstIsShield && ConsumableBurstRemaining > 0.f);
+	const bool bWantMedkitField = bAlive && (bMedkitChanneling || bMedkitBurst);
+	MedkitVisualFade = FMath::FInterpTo(MedkitVisualFade, bWantMedkitField ? 1.f : 0.f, DeltaTime, bWantMedkitField ? 11.f : 8.f);
+
+	if (bWantMedkitField && ConsumableHealBaseRingMesh == nullptr && GetRootComponent() != nullptr)
+	{
+		auto MakeHealComp = [&](const TCHAR* Name, const TCHAR* MeshPath) -> UStaticMeshComponent*
+		{
+			UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, Name);
+			if (Comp != nullptr)
+			{
+				Comp->SetupAttachment(GetRootComponent());
+				Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Comp->SetCastShadow(false);
+				Comp->SetReceivesDecals(false);
+				if (UStaticMesh* SM = LoadObject<UStaticMesh>(nullptr, MeshPath))
+				{
+					Comp->SetStaticMesh(SM);
+				}
+				Comp->RegisterComponent();
+			}
+			return Comp;
+		};
+
+		ConsumableHealBaseRingMesh = MakeHealComp(TEXT("ConsumableHealBaseRingMesh"), TEXT("/Game/VFX/Consumables/SM_VFX_HealBaseRing.SM_VFX_HealBaseRing"));
+		ConsumableHealColumnMesh = MakeHealComp(TEXT("ConsumableHealColumnMesh"), TEXT("/Game/VFX/Consumables/SM_VFX_HealCylinder.SM_VFX_HealCylinder"));
+		ConsumableHealColumnInnerMesh = MakeHealComp(TEXT("ConsumableHealColumnInnerMesh"), TEXT("/Game/VFX/Consumables/SM_VFX_HealCylinder.SM_VFX_HealCylinder"));
+
+		if (UMaterialInterface* RingMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/VFX/Consumables/M_VFX_HealBaseRing.M_VFX_HealBaseRing")))
+		{
+			ConsumableHealBaseRingMID = UMaterialInstanceDynamic::Create(RingMat, this);
+			if (ConsumableHealBaseRingMesh != nullptr)
+			{
+				ConsumableHealBaseRingMesh->SetMaterial(0, ConsumableHealBaseRingMID);
+			}
+		}
+		if (UMaterialInterface* ColMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/VFX/Consumables/M_VFX_HealColumn.M_VFX_HealColumn")))
+		{
+			ConsumableHealColumnMID = UMaterialInstanceDynamic::Create(ColMat, this);
+			if (ConsumableHealColumnMesh != nullptr)
+			{
+				ConsumableHealColumnMesh->SetMaterial(0, ConsumableHealColumnMID);
+			}
+			if (ConsumableHealColumnInnerMesh != nullptr)
+			{
+				ConsumableHealColumnInnerMesh->SetMaterial(0, ConsumableHealColumnMID);
+				ConsumableHealColumnInnerMesh->SetRelativeRotation(FRotator(0.f, 75.f, 0.f));
+			}
+		}
+	}
+
+	const bool bShowHealField = bAlive && (MedkitVisualFade > 0.02f);
+	const float BurstAlpha = bMedkitBurst ? FMath::Clamp(ConsumableBurstRemaining / 0.55f, 0.f, 1.f) : 0.f;
+	const float Pulse = 0.5f + 0.5f * FMath::Sin(TimeSec * 7.5f);
+	const float FootZ = -84.f;
+	const float FieldRadiusScale = FMath::Lerp(0.55f, 0.94f, MedkitVisualFade) * (1.0f + 0.22f * BurstAlpha);
+
+	if (ConsumableHealBaseRingMesh != nullptr)
+	{
+		ConsumableHealBaseRingMesh->SetVisibility(bShowHealField);
+		if (bShowHealField)
+		{
+			const float RingR = FieldRadiusScale * (1.0f + 0.025f * Pulse);
+			ConsumableHealBaseRingMesh->SetRelativeLocation(FVector(0.f, 0.f, FootZ));
+			ConsumableHealBaseRingMesh->SetRelativeScale3D(FVector(RingR, RingR, 1.15f + 0.25f * BurstAlpha));
+			if (ConsumableHealBaseRingMID != nullptr)
+			{
+				ConsumableHealBaseRingMID->SetScalarParameterValue(TEXT("EmissiveBoost"), FMath::Lerp(16.f + 3.f * Pulse, 28.f, BurstAlpha));
+				ConsumableHealBaseRingMID->SetScalarParameterValue(TEXT("FadeAlpha"), bMedkitBurst ? BurstAlpha : MedkitVisualFade);
+			}
+		}
+	}
+
+	if (ConsumableHealColumnMesh != nullptr)
+	{
+		ConsumableHealColumnMesh->SetVisibility(bShowHealField);
+		if (bShowHealField)
+		{
+			ConsumableHealColumnMesh->SetRelativeLocation(FVector(0.f, 0.f, FootZ));
+			ConsumableHealColumnMesh->SetRelativeScale3D(FVector(FieldRadiusScale, FieldRadiusScale, 0.96f + 0.14f * BurstAlpha));
+			ConsumableHealColumnMesh->AddLocalRotation(FRotator(0.f, 18.f * DeltaTime, 0.f));
+		}
+	}
+
+	if (ConsumableHealColumnInnerMesh != nullptr)
+	{
+		ConsumableHealColumnInnerMesh->SetVisibility(bShowHealField);
+		if (bShowHealField)
+		{
+			ConsumableHealColumnInnerMesh->SetRelativeLocation(FVector(0.f, 0.f, FootZ));
+			ConsumableHealColumnInnerMesh->SetRelativeScale3D(FVector(FieldRadiusScale * 0.72f, FieldRadiusScale * 0.72f, 0.86f + 0.12f * BurstAlpha));
+			ConsumableHealColumnInnerMesh->AddLocalRotation(FRotator(0.f, -24.f * DeltaTime, 0.f));
+		}
+	}
+
+	if (ConsumableHealColumnMID != nullptr && bShowHealField)
+	{
+		ConsumableHealColumnMID->SetScalarParameterValue(TEXT("EmissiveBoost"), FMath::Lerp(6.2f + 1.2f * Pulse, 11.5f, BurstAlpha));
+		ConsumableHealColumnMID->SetScalarParameterValue(TEXT("FadeAlpha"), bMedkitBurst ? BurstAlpha : MedkitVisualFade);
+	}
+
+	if (BarrierAuraLight != nullptr && (bShowHealField || bBatteryShieldActive || ConsumableBurstRemaining > 0.f))
+	{
+		BarrierAuraLight->SetVisibility(bAlive);
+		const bool bGreenLight = bShowHealField;
+		BarrierAuraLight->SetRelativeLocation(bGreenLight ? FVector(0.f, 0.f, -52.f) : FVector(0.f, 0.f, 10.f));
+		BarrierAuraLight->SetLightColor(bGreenLight ? FLinearColor(0.06f, 1.0f, 0.38f) : FLinearColor(0.12f, 0.86f, 1.0f));
+		BarrierAuraLight->SetIntensity((ConsumableBurstRemaining > 0.f) ? 4500.f : (bGreenLight ? (2600.f * MedkitVisualFade) : 1100.f));
+		BarrierAuraLight->SetAttenuationRadius(360.f);
+	}
 }
 
 float ATPS_Player::ProbeLocalDarknessFactor()
@@ -1486,6 +1705,12 @@ void ATPS_Player::ForceResetForEndCinematic()
 	{
 		sniperUI->SetVisibility(ESlateVisibility::Collapsed);
 	}
+}
+
+void ATPS_Player::TriggerConsumableBurstVFX(bool bIsShield)
+{
+	ConsumableBurstRemaining = 0.55f;
+	bConsumableBurstIsShield = bIsShield;
 }
 
 void ATPS_Player::TriggerCameraShake(float Intensity, float Duration)

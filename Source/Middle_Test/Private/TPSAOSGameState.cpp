@@ -1,12 +1,15 @@
 ﻿#include "TPSAOSGameState.h"
 
+#include "AmbientFighterJet.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "CentralBoss.h"
 #include "Components/AudioComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PostProcessVolume.h"
@@ -28,6 +31,7 @@
 #include "TPSAOSFeel.h"
 #include "TPSAOSPlayerState.h"
 #include "TPS_Player.h"
+#include "TacticalConsumableActor.h"
 
 ATPSAOSGameState::ATPSAOSGameState()
 {
@@ -55,6 +59,8 @@ void ATPSAOSGameState::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 
 	UpdateAllyOutlineStencils(DeltaTime);
+	UpdateNVGThermalVision(DeltaTime);
+	UpdateAmbientFighterJets(DeltaTime);
 
 	if (!bLocalIntroFinished && (IsPreBattleIntroActive() || PreBattleIntroWidget != nullptr || IntroCinematicCamera != nullptr))
 	{
@@ -527,6 +533,10 @@ void ATPSAOSGameState::StartLocalEndCinematic()
 	{
 		AllyOutlinePPV->BlendWeight = 0.f;
 	}
+	if (NVGThermalPPV.IsValid())
+	{
+		NVGThermalPPV->BlendWeight = 0.f;
+	}
 
 	// 3) Compute unobstructed heroic cinematic camera framing for Blue or Red Core
 	const FVector CoreLoc(DestroyedCoreLocation);
@@ -683,12 +693,17 @@ void ATPSAOSGameState::TickEndCinematic(float DeltaTime)
 	if (T >= NextOverloadPulseTime && T < (CoreExplosionDelay - 0.2f))
 	{
 		NextOverloadPulseTime += 0.24f;
+		const float OverloadFrac = FMath::Clamp((T - 0.5f) / FMath::Max(0.2f, CoreExplosionDelay - 0.7f), 0.2f, 1.2f);
 		if (TargetCore != nullptr)
 		{
-			const float OverloadFrac = FMath::Clamp((T - 0.5f) / FMath::Max(0.2f, CoreExplosionDelay - 0.7f), 0.2f, 1.2f);
 			TargetCore->TriggerCinematicOverloadVisual(OverloadFrac, ImpactLoc);
 		}
-		TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Asset/StarterContent/Audio/Fire_Sparks01.Fire_Sparks01"), ImpactLoc, ETPSAudioRange::BossGlobal, 0.78f, 0.85f, 1.10f);
+		// Escalating pre-detonation micro-tremor & rising pitch overload crackle
+		CinematicShakeDuration = 0.22f;
+		CinematicShakeRemaining = 0.12f * FMath::Clamp(OverloadFrac, 0.35f, 1.0f);
+		const float SparkPitch = FMath::Lerp(0.85f, 1.32f, FMath::Clamp(OverloadFrac, 0.f, 1.f));
+		TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Asset/StarterContent/Audio/Fire_Sparks01.Fire_Sparks01"), ImpactLoc, ETPSAudioRange::BossGlobal, 0.82f, SparkPitch, SparkPitch + 0.08f);
+		TPSAOSFeel::PlaySound3D(World, TEXT("/Game/Fab/SoulCity/Sound/Cue/AmbientNonLooping/MetalPanel_Vibrate_Cue.MetalPanel_Vibrate_Cue"), CoreLoc, ETPSAudioRange::BossGlobal, 0.45f * OverloadFrac, SparkPitch * 0.85f, SparkPitch * 0.92f);
 	}
 
 	// 3) 1.4s .. 1.6s: Brief pre-explosion dramatic silence
@@ -702,7 +717,7 @@ void ATPSAOSGameState::TickEndCinematic(float DeltaTime)
 	if (!bExplosionTriggered && T >= CoreExplosionDelay)
 	{
 		bExplosionTriggered = true;
-		CinematicShakeDuration = 0.60f;
+		CinematicShakeDuration = 0.78f;
 		CinematicShakeRemaining = CinematicShakeDuration;
 
 		if (TargetCore != nullptr)
@@ -713,9 +728,11 @@ void ATPSAOSGameState::TickEndCinematic(float DeltaTime)
 		{
 			TPSAOSFeel::PlayStructureExplosion(World, CoreLoc, true);
 		}
-		// Energy expansion whoosh for color-inversion wave
-		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Asset/StarterContent/Audio/Steam01.Steam01"), 0.85f, 0.42f, 0.46f);
-		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Asset/StarterContent/Audio/Explosion01.Explosion01"), 0.92f, 0.52f, 0.58f);
+		// Secondary impact blast right at the killing blow location + layered shockwave audio
+		TPSAOSFeel::SpawnNiagara(World, TEXT("/Game/Fire_EXP_Vol01_Free/Niagara/EXP/NS_Sub_EXP_Mid_002_02.NS_Sub_EXP_Mid_002_02"), ImpactLoc, FRotator::ZeroRotator, FVector(1.85f));
+		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Asset/StarterContent/Audio/Steam01.Steam01"), 0.88f, 0.40f, 0.44f);
+		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Asset/StarterContent/Audio/Explosion01.Explosion01"), 0.96f, 0.50f, 0.56f);
+		TPSAOSFeel::PlaySound2D(World, TEXT("/Game/Audio/Intro/S_Intro_VSImpact.S_Intro_VSImpact"), 0.78f, 0.54f, 0.60f);
 	}
 
 	// 5) 1.6s .. 3.8s: World-space expanding color-inversion wave (persistent interior inversion)
@@ -1078,18 +1095,244 @@ void ATPSAOSGameState::UpdateAllyOutlineStencils(float DeltaTime)
 			&& Player->IsAlive_Implementation()
 			&& (Player->GetTeam_Implementation() == LocalTeam);
 
-		if (USkeletalMeshComponent* MeshComp = Player->GetMesh())
+		const bool bIsLocalSelf = (Player == LocalPawn);
+		const int32 DesiredStencil = bIsAlliedTeammate ? 50 : (bIsLocalSelf ? 10 : 1);
+
+		// Dedicated Stencils: 50 = Allied Teammate, 10 = Local Self (excluded from bright thermal), 1 = Enemy Player
+		if (USkeletalMeshComponent* BodyMesh = Player->GetMesh())
 		{
-			// Dedicated Stencil 50 = Allied Teammate ONLY (Stencil 1 = Self/Enemy, 2 = Boss, 3 = Neutral, 4 = Minions)
-			const int32 DesiredStencil = bIsAlliedTeammate ? 50 : 1;
-			if (!MeshComp->bRenderCustomDepth)
+			if (!BodyMesh->bRenderCustomDepth)
 			{
-				MeshComp->SetRenderCustomDepth(true);
+				BodyMesh->SetRenderCustomDepth(true);
 			}
-			if (MeshComp->CustomDepthStencilValue != DesiredStencil)
+			if (BodyMesh->CustomDepthStencilValue != DesiredStencil)
 			{
-				MeshComp->SetCustomDepthStencilValue(DesiredStencil);
+				BodyMesh->SetCustomDepthStencilValue(DesiredStencil);
 			}
+		}
+		TInlineComponentArray<UMeshComponent*> MeshComps;
+		Player->GetComponents(MeshComps);
+		for (UMeshComponent* Comp : MeshComps)
+		{
+			if (Comp != nullptr && Comp->bRenderCustomDepth && Comp->CustomDepthStencilValue != DesiredStencil)
+			{
+				Comp->SetCustomDepthStencilValue(DesiredStencil);
+			}
+		}
+	}
+}
+
+// ============================================================================
+// Hybrid Night Vision + FLIR Thermal Fusion (N Key / M_PP_NVGThermal)
+// ============================================================================
+
+void ATPSAOSGameState::SetupNVGThermalPostProcess()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer || NVGThermalPPV.IsValid())
+	{
+		return;
+	}
+
+	UMaterialInterface* ThermalPPMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/PostProcess/M_PP_NVGThermal.M_PP_NVGThermal"));
+	if (ThermalPPMat == nullptr)
+	{
+		return;
+	}
+
+	NVGThermalMID = UMaterialInstanceDynamic::Create(ThermalPPMat, this);
+	if (NVGThermalMID == nullptr)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (PPV != nullptr)
+	{
+		PPV->SetReplicates(false);
+		PPV->bUnbound = true;
+		PPV->Priority = 20.0f;
+		PPV->BlendWeight = 0.0f;
+		PPV->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, NVGThermalMID));
+		NVGThermalPPV = PPV;
+	}
+}
+
+void ATPSAOSGameState::UpdateNVGThermalVision(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	float NVGAlpha = 0.f;
+	if (!bEndCinematicActive)
+	{
+		if (APlayerController* LocalPC = World->GetFirstPlayerController())
+		{
+			if (LocalPC->IsLocalController())
+			{
+				if (const ATPS_Player* LocalPawn = Cast<ATPS_Player>(LocalPC->GetPawn()))
+				{
+					NVGAlpha = LocalPawn->GetNightVisionAlpha();
+				}
+			}
+		}
+	}
+
+	if (NVGAlpha > 0.005f)
+	{
+		if (!NVGThermalPPV.IsValid() || NVGThermalMID == nullptr)
+		{
+			SetupNVGThermalPostProcess();
+		}
+		if (NVGThermalPPV.IsValid() && NVGThermalMID != nullptr)
+		{
+			NVGThermalPPV->BlendWeight = 1.0f;
+			NVGThermalMID->SetScalarParameterValue(TEXT("NVGAlpha"), NVGAlpha);
+		}
+	}
+	else if (NVGThermalPPV.IsValid())
+	{
+		NVGThermalPPV->BlendWeight = 0.f;
+	}
+}
+
+// ============================================================================
+// Ambient Sky Fighter Jet Flybys (Client-Only Atmospheric Polish)
+// ============================================================================
+
+void ATPSAOSGameState::UpdateAmbientFighterJets(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (bEndCinematicActive || IsPreBattleIntroActive())
+	{
+		return;
+	}
+
+	if (NextAmbientJetTimer < 0.f)
+	{
+		// Exact 30-second periodic cadence from battle start
+		NextAmbientJetTimer = 30.f;
+		return;
+	}
+
+	NextAmbientJetTimer -= DeltaTime;
+	if (NextAmbientJetTimer <= 0.f)
+	{
+		SpawnAmbientFighterJetFlyby();
+		NextAmbientJetTimer = 30.f;
+	}
+}
+
+void ATPSAOSGameState::SpawnAmbientFighterJetFlyby()
+{
+	UWorld* World = GetWorld();
+	if (World == nullptr || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// Random azimuth across the BattleGround sky
+	const float HeadingRad = FMath::FRandRange(0.f, 2.f * PI);
+	const FVector FlightDir(FMath::Cos(HeadingRad), FMath::Sin(HeadingRad), 0.f);
+	const FVector LateralDir(-FlightDir.Y, FlightDir.X, 0.f);
+
+	// High open-sky corridor sweeping over the arena, well clear of all walls/towers
+	const float PassLateralOffset = FMath::FRandRange(-3600.f, 3600.f);
+	const float StartEndDist = FMath::FRandRange(34000.f, 40000.f);
+	const float CurveArcOffset = FMath::FRandRange(-4800.f, 4800.f);
+
+	const FVector MidXY = LateralDir * PassLateralOffset;
+	FVector StartPos = MidXY - FlightDir * StartEndDist + LateralDir * (CurveArcOffset * 0.45f);
+	FVector ControlPos = MidXY - LateralDir * (CurveArcOffset * 0.55f);
+	FVector EndPos = MidXY + FlightDir * StartEndDist + LateralDir * (CurveArcOffset * 0.45f);
+
+	// Probe the entire flight path from high above so the jet NEVER clips any wall or skyscraper
+	float MaxObstacleZ = 0.f;
+	FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(AmbientJetClearance), false);
+	for (int32 SampleIdx = 0; SampleIdx <= 8; ++SampleIdx)
+	{
+		const float T = static_cast<float>(SampleIdx) / 8.f;
+		const float OneMinusT = 1.f - T;
+		const FVector SampleXY = (OneMinusT * OneMinusT) * StartPos
+			+ (2.f * OneMinusT * T) * ControlPos
+			+ (T * T) * EndPos;
+
+		FHitResult Hit;
+		if (World->LineTraceSingleByChannel(
+			Hit,
+			FVector(SampleXY.X, SampleXY.Y, 35000.f),
+			FVector(SampleXY.X, SampleXY.Y, -2000.f),
+			ECC_Visibility,
+			TraceParams))
+		{
+			MaxObstacleZ = FMath::Max(MaxObstacleZ, Hit.ImpactPoint.Z);
+		}
+	}
+
+	const float SafeBaseAltitude = FMath::Max(9800.f, MaxObstacleZ + 3200.f);
+	const float MidAltitude = SafeBaseAltitude + FMath::FRandRange(0.f, 2600.f);
+	const float ClimbDelta = FMath::FRandRange(-300.f, 900.f);
+
+	StartPos.Z = FMath::Max(SafeBaseAltitude, MidAltitude - ClimbDelta * 0.45f);
+	ControlPos.Z = MidAltitude + FMath::FRandRange(0.f, 450.f);
+	EndPos.Z = FMath::Max(SafeBaseAltitude, MidAltitude + ClimbDelta);
+
+	const float FlightSpeed = FMath::FRandRange(6400.f, 8200.f);
+	const float ApproxPathLen = FVector::Dist(StartPos, ControlPos) + FVector::Dist(ControlPos, EndPos);
+	const float Duration = FMath::Clamp(ApproxPathLen / FlightSpeed, 8.5f, 13.5f);
+	const float BaseScale = FMath::FRandRange(0.54f, 0.66f);
+	const float ExtraBank = FMath::FRandRange(-14.f, 14.f);
+
+	// Estimate current night factor so afterburners glow brighter at night
+	const float SunElevation = FMath::Sin(TimeOfDayNormalized * 2.f * PI);
+	const float NightFactor = FMath::Clamp(1.f - FMath::SmoothStep(-0.15f, 0.25f, SunElevation), 0.f, 1.f);
+
+	// Pick formation: 45% solo, 35% 2-ship wingman pair, 20% 3-ship V-formation
+	const float Roll = FMath::FRand();
+	TArray<FVector> FormationOffsets;
+	FormationOffsets.Add(FVector::ZeroVector);
+	if (Roll > 0.45f)
+	{
+		FormationOffsets.Add(-FlightDir * 900.f + LateralDir * 860.f + FVector(0.f, 0.f, 150.f));
+	}
+	if (Roll > 0.80f)
+	{
+		FormationOffsets.Add(-FlightDir * 940.f - LateralDir * 860.f + FVector(0.f, 0.f, 180.f));
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	for (int32 i = 0; i < FormationOffsets.Num(); ++i)
+	{
+		const FVector& Offset = FormationOffsets[i];
+		AAmbientFighterJet* Jet = World->SpawnActor<AAmbientFighterJet>(
+			AAmbientFighterJet::StaticClass(),
+			StartPos + Offset,
+			FlightDir.Rotation(),
+			SpawnParams);
+
+		if (Jet != nullptr)
+		{
+			Jet->InitFlightPath(
+				StartPos + Offset,
+				ControlPos + Offset,
+				EndPos + Offset,
+				Duration,
+				ExtraBank,
+				BaseScale,
+				(i == 0), // Leader plays Doppler flyby audio
+				NightFactor);
 		}
 	}
 }

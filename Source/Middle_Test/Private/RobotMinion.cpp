@@ -671,6 +671,17 @@ void ARobotMinion::Tick(float DeltaTime)
 	}
 	UpdateAnimationState(DeltaTime);
 
+	if (EMPVisualRemaining > 0.f && !bIsDead)
+	{
+		EMPVisualRemaining = FMath::Max(0.f, EMPVisualRemaining - DeltaTime);
+		NextEMPSparkTime -= DeltaTime;
+		if (NextEMPSparkTime <= 0.f)
+		{
+			NextEMPSparkTime = 0.45f;
+			TPSAOSFeel::PlayEMPStunShock(GetWorld(), GetActorLocation());
+		}
+	}
+
 	if (!HasAuthority() || bIsDead)
 	{
 		return;
@@ -1222,6 +1233,14 @@ void ARobotMinion::ApplyEMPStun(float DurationSeconds)
 	{
 		AICon->StopMovement();
 	}
+	Multicast_OnEMPStunned(DurationSeconds);
+}
+
+void ARobotMinion::Multicast_OnEMPStunned_Implementation(float DurationSeconds)
+{
+	EMPVisualRemaining = FMath::Max(EMPVisualRemaining, DurationSeconds);
+	NextEMPSparkTime = 0.45f;
+	TPSAOSFeel::PlayEMPStunShock(GetWorld(), GetActorLocation());
 }
 
 void ARobotMinion::Multicast_OnDeathExplosion_Implementation()

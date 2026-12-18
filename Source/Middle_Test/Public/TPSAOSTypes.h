@@ -32,6 +32,22 @@ enum class EWeaponType : uint8
 };
 
 UENUM(BlueprintType)
+enum class EWeaponFeelProfile : uint8
+{
+	AssaultRifle  UMETA(DisplayName = "Assault Rifle (M4)"),
+	HeavyRifle    UMETA(DisplayName = "Heavy Rifle (MK-17)"),
+	SMG           UMETA(DisplayName = "Tactical SMG (K-9)"),
+	DMR           UMETA(DisplayName = "Marksman DMR (VX-7)"),
+	LMG           UMETA(DisplayName = "Suppression LMG (M249)"),
+	Shotgun       UMETA(DisplayName = "Breacher Shotgun (M88)"),
+	SniperRifle   UMETA(DisplayName = "Precision Sniper (M24)"),
+	LightPistol   UMETA(DisplayName = "Tactical Pistol (M9)"),
+	HeavyHandgun  UMETA(DisplayName = "Heavy Handgun (.50 / DE-50)"),
+	MachinePistol UMETA(DisplayName = "Machine Pistol (Micro Uzi)"),
+	Melee         UMETA(DisplayName = "Combat Knife")
+};
+
+UENUM(BlueprintType)
 enum class EPlayerMoveState : uint8
 {
 	Normal    UMETA(DisplayName = "Normal"),
@@ -85,6 +101,9 @@ struct FWeaponData
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
 	EWeaponType WeaponType = EWeaponType::AssaultRifle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
+	EWeaponFeelProfile FeelProfile = EWeaponFeelProfile::AssaultRifle;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon")
 	FText WeaponName = FText::FromString(TEXT("Assault Rifle"));
@@ -149,6 +168,7 @@ struct FWeaponData
 		switch (Type)
 		{
 		case EWeaponType::AssaultRifle:
+			Data.FeelProfile = EWeaponFeelProfile::AssaultRifle;
 			Data.WeaponName = FText::FromString(TEXT("Assault Rifle"));
 			Data.BaseDamage = 18.f;
 			Data.PelletCount = 1;
@@ -165,6 +185,7 @@ struct FWeaponData
 			break;
 
 		case EWeaponType::Shotgun:
+			Data.FeelProfile = EWeaponFeelProfile::Shotgun;
 			Data.WeaponName = FText::FromString(TEXT("Shotgun"));
 			Data.BaseDamage = 12.f;
 			Data.PelletCount = 8;
@@ -182,6 +203,7 @@ struct FWeaponData
 			break;
 
 		case EWeaponType::SniperRifle:
+			Data.FeelProfile = EWeaponFeelProfile::SniperRifle;
 			Data.WeaponName = FText::FromString(TEXT("Sniper Rifle"));
 			Data.BaseDamage = 85.f;
 			Data.PelletCount = 1;
@@ -199,6 +221,7 @@ struct FWeaponData
 			break;
 
 		case EWeaponType::Melee:
+			Data.FeelProfile = EWeaponFeelProfile::Melee;
 			Data.WeaponName = FText::FromString(TEXT("Combat Blade"));
 			Data.BaseDamage = 55.f;
 			Data.PelletCount = 1;

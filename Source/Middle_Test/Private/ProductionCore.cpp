@@ -300,8 +300,12 @@ void AProductionCore::TriggerCinematicOverloadVisual(float Intensity, const FVec
 			FMath::FRandRange(-Jitter, Jitter),
 			FMath::FRandRange(-Jitter * 0.5f, Jitter * 0.5f)));
 	}
-	TPSAOSFeel::SpawnCascade(GetWorld(), TEXT("/Game/Fab/SoulCity/EffectsMobileOpt/Sparks/ParticleSystems/P_WeldSparks.P_WeldSparks"), ImpactPos, FRotator::ZeroRotator, FVector(1.35f), 0.28f, 0.70f);
-	TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), ImpactPos, FRotator::ZeroRotator, FVector(1.45f), 0.28f, 0.70f);
+	TPSAOSFeel::SpawnCascade(GetWorld(), TEXT("/Game/Fab/SoulCity/EffectsMobileOpt/Sparks/ParticleSystems/P_WeldSparks.P_WeldSparks"), ImpactPos, FRotator::ZeroRotator, FVector(1.35f + Intensity * 0.45f), 0.28f, 0.75f);
+	TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Variant_Combat/VFX/NS_Damage.NS_Damage"), ImpactPos, FRotator::ZeroRotator, FVector(1.45f + Intensity * 0.55f), 0.28f, 0.75f);
+	if (Intensity >= 0.75f)
+	{
+		TPSAOSFeel::SpawnNiagara(GetWorld(), TEXT("/Game/Fire_EXP_Vol01_Free/Niagara/EXP/NS_Sub_EXP_Small_002.NS_Sub_EXP_Small_002"), ImpactPos + FVector(FMath::FRandRange(-85.f, 85.f), FMath::FRandRange(-85.f, 85.f), FMath::FRandRange(-40.f, 60.f)), FRotator::ZeroRotator, FVector(0.95f));
+	}
 }
 
 void AProductionCore::TriggerCinematicExplosionVisual()
